@@ -1,4 +1,5 @@
 import Foundation
+import VoiceCore
 
 /// The Apple speech module used by a session.
 public enum SpeechBackend: String, CaseIterable, Codable, Sendable {
@@ -77,22 +78,58 @@ public struct SpeechTranscriptSegment: Sendable, Equatable {
     public let endTime: TimeInterval
     public let text: String
     public let isFinal: Bool
+    public let confidenceSpans: [ConfidenceSpan]
 
-    public init(startTime: TimeInterval, endTime: TimeInterval, text: String, isFinal: Bool) {
+    public init(
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        text: String,
+        isFinal: Bool,
+        confidenceSpans: [ConfidenceSpan] = []
+    ) {
         self.startTime = startTime
         self.endTime = endTime
         self.text = text
         self.isFinal = isFinal
+        self.confidenceSpans = confidenceSpans
     }
 }
 
 public struct SpeechTranscript: Sendable, Equatable {
     public let text: String
     public let segments: [SpeechTranscriptSegment]
+    public let confidenceSpans: [ConfidenceSpan]
 
-    public init(text: String, segments: [SpeechTranscriptSegment] = []) {
+    public init(
+        text: String,
+        segments: [SpeechTranscriptSegment] = [],
+        confidenceSpans: [ConfidenceSpan] = []
+    ) {
         self.text = text
         self.segments = segments
+        self.confidenceSpans = confidenceSpans
+    }
+}
+
+extension SpeechTranscript {
+    /// Trims outer whitespace while keeping confidence UTF-16 offsets aligned.
+    public func trimmed() -> (text: String, confidenceSpans: [ConfidenceSpan]) {
+        let scalars = text.unicodeScalars
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        guard let first = scalars.firstIndex(where: { !whitespace.contains($0) }),
+              let last = scalars.lastIndex(where: { !whitespace.contains($0) }) else {
+            return ("", [])
+        }
+        let raw = String(scalars[first...last])
+        let offset = text[..<first].utf16.count
+        let limit = raw.utf16.count
+        let spans = confidenceSpans.compactMap { span -> ConfidenceSpan? in
+            let start = max(0, span.location - offset)
+            let end = min(limit, span.location + span.length - offset)
+            guard end > start else { return nil }
+            return ConfidenceSpan(location: start, length: end - start, value: span.value)
+        }
+        return (raw, spans)
     }
 }
 

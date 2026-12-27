@@ -292,7 +292,7 @@ private struct SettingsView: View {
                 }
 
                 Section(L10n.text("辞書と補正", "Dictionary and Correction")) {
-                    Toggle(L10n.text("Dictation に辞書の語彙ヒントを渡す", "Provide dictionary vocabulary hints to Dictation"), isOn: $draft.hints)
+                    Toggle(L10n.text("音声認識に辞書の語彙ヒントを渡す", "Provide dictionary vocabulary hints to speech recognition"), isOn: $draft.hints)
                     Toggle(L10n.text("辞書に基づいて認識結果を補正する", "Correct transcriptions using the dictionary"), isOn: $draft.dictionary)
                     Toggle(L10n.text("Foundation Models で辞書の補正候補を選ぶ", "Select dictionary correction candidates with Foundation Models"), isOn: $draft.foundationModels)
                     Toggle(L10n.text("Foundation Models で文字起こしを後処理する", "Refine transcriptions with Foundation Models"), isOn: $draft.transcriptRefinement)

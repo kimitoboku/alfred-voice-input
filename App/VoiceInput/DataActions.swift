@@ -84,9 +84,9 @@ extension VoiceApp {
         case "ui.dictionary":
             let id = try dataID(p["id"])
             guard let term = try store.term(id: id) else { throw notFound() }
-            return scheduleUI { try await self.editTerm(term, store: store) }
+            return scheduleUI { _ = try await self.editTerm(term, store: store) }
         case "ui.add":
-            return scheduleUI { try await self.editTerm(nil, store: store, initialWord: p["word"] ?? "") }
+            return scheduleUI { _ = try await self.editTerm(nil, store: store, initialWord: p["word"] ?? "") }
         case "ui.correction":
             let entry = try historyEntry(p["id"], store: store)
             return scheduleUI { try await self.editCorrection(entry, store: store) }
@@ -132,46 +132,76 @@ extension VoiceApp {
         return value
     }
 
-    private func textField(_ label: String, value: String = "") -> NSStackView {
+    private func labeledField(_ label: String, value: String = "") -> (stack: NSStackView, field: NSTextField) {
         let title = NSTextField(labelWithString: label)
         let field = NSTextField(string: value)
         field.widthAnchor.constraint(equalToConstant: 340).isActive = true
-        return makeStack([title, field])
+        return (makeStack([title, field]), field)
     }
 
-    func editTerm(_ term: DictionaryStore.Term?, store: DictionaryStore, initialWord: String = "") async throws {
+    private func textField(_ label: String, value: String = "") -> NSStackView {
+        labeledField(label, value: value).stack
+    }
+
+    @discardableResult
+    func editTerm(
+        _ term: DictionaryStore.Term?,
+        store: DictionaryStore,
+        initialWord: String = "",
+        initialReading: String = "",
+        initialProfile: String = ""
+    ) async throws -> DictionaryStore.Term? {
         let separator: Character = L10n.isJapanese ? "、" : ","
-        let spelling = textField(L10n.text("正しい表記", "Correct Spelling"), value: term?.canonical ?? initialWord)
-        let reading = textField(L10n.text("読み（かな）", "Reading (kana)"), value: term?.reading ?? "")
-        let profile = textField(L10n.text("プロファイル", "Profile"), value: term?.profile.name ?? manualProfile ?? "global")
-        let aliases = textField(L10n.text("別表記（、区切り）", "Aliases (comma-separated)"), value: term?.variants.filter { $0.kind == .alias && $0.enabled }.map(\.text).joined(separator: String(separator)) ?? "")
-        let mistakes = textField(L10n.text("誤認識例（、区切り）", "Misrecognitions (comma-separated)"), value: term?.variants.filter { $0.kind == .misrecognition && $0.enabled }.map(\.text).joined(separator: String(separator)) ?? "")
+        let defaultProfile = term?.profile.name ?? (initialProfile.isEmpty ? manualProfile ?? "global" : initialProfile)
+        let spelling = labeledField(L10n.text("正しい表記", "Correct Spelling"), value: term?.canonical ?? initialWord)
+        let reading = labeledField(L10n.text("読み（かな）", "Reading (kana)"), value: term?.reading ?? initialReading)
+        let profile = labeledField(L10n.text("プロファイル", "Profile"), value: defaultProfile)
+        let aliases = labeledField(L10n.text("別表記（、区切り）", "Aliases (comma-separated)"), value: term?.variants.filter { $0.kind == .alias && $0.enabled }.map(\.text).joined(separator: String(separator)) ?? "")
+        let mistakes = labeledField(L10n.text("誤認識例（、区切り）", "Misrecognitions (comma-separated)"), value: term?.variants.filter { $0.kind == .misrecognition && $0.enabled }.map(\.text).joined(separator: String(separator)) ?? "")
         let autoAliases = NSButton(checkboxWithTitle: L10n.text("別表記の完全一致を自動補正する", "Automatically correct exact alias matches"), target: nil, action: nil)
         let enabled = NSButton(checkboxWithTitle: L10n.text("この単語を有効にする", "Enable this word"), target: nil, action: nil)
         enabled.state = term?.enabled == false ? .off : .on
         autoAliases.state = term?.variants.contains { $0.kind == .alias && $0.mode == .scopedAuto && $0.enabled } == true ? .on : .off
+        let generate = NSButton(title: L10n.text("候補を生成", "Generate Candidates"), target: nil, action: nil)
+        generate.bezelStyle = .rounded
+        let generationStatus = NSTextField(wrappingLabelWithString: L10n.text("オンデバイスモデルで表記揺れの候補を生成できます。", "Generate spelling variant candidates with the on-device model."))
+        generationStatus.textColor = .secondaryLabelColor
+        generationStatus.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        generationStatus.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let form = DictionaryVariantFormController(
+            spelling: spelling.field, reading: reading.field, profile: profile.field,
+            aliases: aliases.field, misrecognitions: mistakes.field,
+            generateButton: generate, status: generationStatus,
+            separator: separator, localeIdentifier: recognitionLocale
+        )
+        variantFormController = form
+        defer {
+            form.cancel()
+            if variantFormController === form { variantFormController = nil }
+        }
+        let accessory = makeStack([spelling.stack, reading.stack, profile.stack,
+                                   aliases.stack, mistakes.stack, generate, generationStatus,
+                                   autoAliases, enabled])
         guard await showAlert(title: term == nil ? L10n.text("単語登録", "Add Word") : L10n.text("辞書を編集", "Edit Dictionary Entry"),
-                        detail: L10n.text("誤認識例は補正候補として使います。", "Misrecognitions are used as correction candidates."),
+                        detail: L10n.text("誤認識例は補正候補として使います。生成した候補は保存前に編集できます。", "Misrecognitions are used as correction candidates. Generated candidates can be edited before saving."),
                         buttons: [L10n.text("保存", "Save"), L10n.text("キャンセル", "Cancel")],
-                        accessory: makeStack([spelling, reading, profile, aliases, mistakes, autoAliases, enabled])) == 0 else { return }
-        func value(_ stack: NSStackView) -> String {
-            (stack.arrangedSubviews.last as? NSTextField)?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        func variants(_ stack: NSStackView, kind: DictionaryStore.VariantKind, mode: DictionaryStore.VariantMode) -> [DictionaryStore.VariantDraft] {
+                        accessory: accessory) == 0 else { return nil }
+        func variants(_ field: NSTextField, kind: DictionaryStore.VariantKind, mode: (String) -> DictionaryStore.VariantMode) -> [DictionaryStore.VariantDraft] {
             var seen: Set<String> = []
-            return value(stack).split(separator: separator).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && seen.insert($0).inserted }.map { .init(text: $0, kind: kind, mode: mode) }
+            return field.stringValue.split(separator: separator).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }.map { .init(text: $0, kind: kind, mode: mode($0)) }
         }
-        let word = try required(value(spelling), L10n.text("正しい表記", "Correct Spelling"))
-        let scope = try required(value(profile), L10n.text("プロファイル", "Profile"))
-        let kana = value(reading).isEmpty ? nil : value(reading)
+        let word = try required(spelling.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), L10n.text("正しい表記", "Correct Spelling"))
+        let scope = try required(profile.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), L10n.text("プロファイル", "Profile"))
+        let kana = reading.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let aliasMode: DictionaryStore.VariantMode = autoAliases.state == .on ? .scopedAuto : .suggest
-        var drafts = variants(aliases, kind: .alias, mode: aliasMode) + variants(mistakes, kind: .misrecognition, mode: .suggest)
+        var drafts = variants(aliases.field, kind: .alias) { form.generatedAliases.contains($0) ? .suggest : aliasMode }
+            + variants(mistakes.field, kind: .misrecognition) { _ in .suggest }
         let existing = try term ?? store.search(query: word, profile: scope, limit: 100, includeDisabled: true)
             .first { $0.canonical == word && $0.profile.name == scope }
         if let existing, enabled.state == .off, existing.enabled,
            await showAlert(title: L10n.text("単語を無効化しますか", "Disable Word?"), detail: existing.canonical,
-                     buttons: [L10n.text("無効化", "Disable"), L10n.text("キャンセル", "Cancel")]) != 0 { return }
+                     buttons: [L10n.text("無効化", "Disable"), L10n.text("キャンセル", "Cancel")]) != 0 { return nil }
         if let existing {
             drafts += existing.variants.filter { existingVariant in
                 existingVariant.kind == .reading || !existingVariant.enabled && !drafts.contains { draft in
@@ -179,15 +209,17 @@ extension VoiceApp {
                 }
             }.map { .init(text: $0.text, kind: $0.kind, mode: $0.mode, enabled: $0.enabled) }
         }
-        let draft = DictionaryStore.TermEdit(canonical: word, profile: scope, reading: kana, xsampaJSON: existing?.xsampaJSON,
+        let draft = DictionaryStore.TermEdit(canonical: word, profile: scope, reading: kana.isEmpty ? nil : kana, xsampaJSON: existing?.xsampaJSON,
                                             priority: existing?.priority ?? 0, pinned: existing?.pinned ?? false,
                                             enabled: enabled.state == .on, variants: drafts)
+        let saved: DictionaryStore.UpsertResult
         if let existing {
-            _ = try store.updateTerm(id: existing.id, edit: draft)
+            saved = try store.updateTerm(id: existing.id, edit: draft)
         } else {
-            _ = try store.upsertEdit(draft)
+            saved = try store.upsertEdit(draft)
         }
         scheduleLexicon()
+        return saved.term
     }
 
     private func disable(_ term: DictionaryStore.Term, store: DictionaryStore) async throws {

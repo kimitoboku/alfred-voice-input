@@ -1,5 +1,5 @@
 import Foundation
-import NaturalLanguage
+import VoiceCore
 import VoiceDictionary
 
 public enum EditValidator {
@@ -11,6 +11,27 @@ public enum EditValidator {
         public let source: String
         public let replacement: String
         public let mode: DictionaryStore.VariantMode
+        public let confidence: Double?
+
+        public init(
+            id: Int,
+            termID: Int64,
+            location: Int,
+            length: Int,
+            source: String,
+            replacement: String,
+            mode: DictionaryStore.VariantMode,
+            confidence: Double? = nil
+        ) {
+            self.id = id
+            self.termID = termID
+            self.location = location
+            self.length = length
+            self.source = source
+            self.replacement = replacement
+            self.mode = mode
+            self.confidence = confidence
+        }
 
         public var range: NSRange { NSRange(location: location, length: length) }
     }
@@ -48,12 +69,17 @@ public enum EditValidator {
         return sorted
     }
 
-    public static func candidates(in raw: String, terms: [DictionaryStore.Term], includePhonetic: Bool = false) -> [Edit] {
+    public static func candidates(
+        in raw: String,
+        terms: [DictionaryStore.Term],
+        includePhonetic: Bool = false,
+        confidenceSpans: [ConfidenceSpan] = []
+    ) -> [Edit] {
         let text = raw as NSString
         let entire = NSRange(location: 0, length: text.length)
         let protected = protectedTokens.matches(in: raw, range: entire).map(\.range)
         let canonicalRanges = terms.flatMap { occurrences(of: $0.canonical, in: text, options: []) }
-        let kana = includePhonetic ? kanaTokens(in: raw) : []
+        let runs = includePhonetic ? readingRuns(in: raw) : []
         var edits: [Edit] = []
         for term in terms {
             guard safeWord(term.canonical) else { continue }
@@ -68,7 +94,7 @@ public enum EditValidator {
                 occurrences(of: variant, in: text).map { ($0, mode) }
             }
             if let reading = term.reading.flatMap(normalizedKana), reading.count >= 4 {
-                matches += kana.filter { oneEditApart($0.reading, reading) }.map { ($0.range, .suggest) }
+                matches += readingMatches(reading, in: runs).map { ($0, .suggest) }
             }
             for (range, mode) in matches {
                 let source = text.substring(with: range)
@@ -77,7 +103,8 @@ public enum EditValidator {
                       !canonicalRanges.contains(where: { $0.length >= range.length && NSIntersectionRange($0, range).length > 0 }),
                       !edits.contains(where: { $0.range == range && $0.replacement == term.canonical }) else { continue }
                 edits.append(Edit(id: edits.count + 1, termID: term.id, location: range.location, length: range.length,
-                                  source: source, replacement: term.canonical, mode: mode))
+                                  source: source, replacement: term.canonical, mode: mode,
+                                  confidence: ConfidenceSpan.average(for: range, in: confidenceSpans)))
                 if edits.count == 128 { return [] }
             }
         }
@@ -90,6 +117,10 @@ public enum EditValidator {
     )
 
     private static let wordCharacters = CharacterSet.letters.union(.nonBaseCharacters).union(.whitespaces)
+
+    public static func isSafeVariant(_ word: String) -> Bool {
+        safeWord(word)
+    }
 
     private static func safeWord(_ word: String) -> Bool {
         (1...80).contains(word.count)
@@ -122,34 +153,123 @@ public enum EditValidator {
                 && wordByte(text.character(at: NSMaxRange(range))))
     }
 
-    private static func kanaTokens(in raw: String) -> [(range: NSRange, reading: [Character])] {
-        let tokenizer = NLTokenizer(unit: .word)
-        tokenizer.string = raw
-        tokenizer.setLanguage(.japanese)
-        var tokens: [(range: NSRange, reading: [Character])] = []
-        tokenizer.enumerateTokens(in: raw.startIndex..<raw.endIndex) { range, _ in
-            if let reading = normalizedKana(String(raw[range])), reading.count >= 3 {
-                tokens.append((NSRange(range, in: raw), reading))
-            }
-            return tokens.count < 100
+    private struct ReadingRun {
+        var characters: [Character] = []
+        var ranges: [NSRange] = []
+    }
+
+    private static let letterReadings: [Character: [Character]] = [
+        "a": Array("えー"), "b": Array("びー"), "c": Array("しー"), "d": Array("でぃー"),
+        "e": Array("いー"), "f": Array("えふ"), "g": Array("じー"), "h": Array("えいち"),
+        "i": Array("あい"), "j": Array("じぇー"), "k": Array("けー"), "l": Array("える"),
+        "m": Array("えむ"), "n": Array("えぬ"), "o": Array("おー"), "p": Array("ぴー"),
+        "q": Array("きゅー"), "r": Array("あーる"), "s": Array("えす"), "t": Array("てぃー"),
+        "u": Array("ゆー"), "v": Array("ぶい"), "w": Array("だぶりゅー"), "x": Array("えっくす"),
+        "y": Array("わい"), "z": Array("ぜっと"),
+    ]
+
+    private static func readingRuns(in raw: String) -> [ReadingRun] {
+        var runs: [ReadingRun] = []
+        var current = ReadingRun()
+        func flush() {
+            if !current.characters.isEmpty { runs.append(current) }
+            current = ReadingRun()
         }
-        return tokens
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            let next = raw.index(after: index)
+            let character = raw[index]
+            let range = NSRange(index..<next, in: raw)
+            let folded = String(character).folding(options: .widthInsensitive, locale: Locale(identifier: "ja-JP"))
+            if character == " " || character == "\u{3000}" || character == "\t" {
+                index = next
+                continue
+            }
+            if folded.count == 1, let letter = folded.first, let ascii = letter.asciiValue,
+               (65...90).contains(ascii) || (97...122).contains(ascii),
+               let reading = letterReadings[Character(letter.lowercased())] {
+                for character in reading {
+                    current.characters.append(expandedLongVowel(character, after: current.characters.last))
+                    current.ranges.append(range)
+                }
+            } else if let kana = normalizedKanaCharacter(folded) {
+                current.characters.append(expandedLongVowel(kana, after: current.characters.last))
+                current.ranges.append(range)
+            } else {
+                flush()
+            }
+            index = next
+        }
+        flush()
+        return runs
+    }
+
+    private static func normalizedKanaCharacter(_ value: String) -> Character? {
+        guard let kana = value.applyingTransform(.hiraganaToKatakana, reverse: true) else { return nil }
+        let characters = Array(kana)
+        guard characters.count == 1, let character = characters.first,
+              character.unicodeScalars.count == 1,
+              let scalar = character.unicodeScalars.first else { return nil }
+        return (0x3041...0x3096).contains(scalar.value) || scalar.value == 0x30FC ? character : nil
+    }
+
+    private static func expandedLongVowel(_ character: Character, after previous: Character?) -> Character {
+        guard character == "ー", let previous, previous != "ー" else { return character }
+        let pair = String([previous, character])
+        guard let expanded = pair.applyingTransform(.hiraganaToKatakana, reverse: true),
+              expanded.count == 2, let last = expanded.last else { return character }
+        return last
     }
 
     private static func normalizedKana(_ value: String) -> [Character]? {
         let normal = value.folding(options: .widthInsensitive, locale: Locale(identifier: "ja-JP"))
-        guard let kana = normal.applyingTransform(.hiraganaToKatakana, reverse: true),
-              kana.unicodeScalars.allSatisfy({ (0x3041...0x3096).contains($0.value) || $0.value == 0x30FC }) else { return nil }
-        return Array(kana)
+        var result: [Character] = []
+        for character in normal {
+            guard let kana = normalizedKanaCharacter(String(character)) else { return nil }
+            result.append(expandedLongVowel(kana, after: result.last))
+        }
+        return result
     }
 
-    private static func oneEditApart(_ left: [Character], _ right: [Character]) -> Bool {
-        guard abs(left.count - right.count) <= 1 else { return false }
-        let common = zip(left, right).prefix { $0 == $1 }.count
-        if left.count == right.count {
-            return common < left.count && left.dropFirst(common + 1).elementsEqual(right.dropFirst(common + 1))
+    private static func readingMatches(_ reading: [Character], in runs: [ReadingRun]) -> [NSRange] {
+        let lengths = [reading.count + 1, reading.count, reading.count - 1].filter { $0 >= 3 }
+        var matches: [NSRange] = []
+        for run in runs {
+            var start = 0
+            while start < run.characters.count {
+                var matched: (range: NSRange, length: Int)?
+                for length in lengths where start + length <= run.characters.count {
+                    let slice = run.characters[start..<(start + length)]
+                    guard matchesReading(slice, reading) else { continue }
+                    let first = run.ranges[start]
+                    let last = run.ranges[start + length - 1]
+                    matched = (NSRange(location: first.location, length: NSMaxRange(last) - first.location), length)
+                    break
+                }
+                if let matched {
+                    matches.append(matched.range)
+                    start += matched.length
+                } else {
+                    start += 1
+                }
+            }
         }
-        if left.count < right.count { return left.dropFirst(common).elementsEqual(right.dropFirst(common + 1)) }
-        return left.dropFirst(common + 1).elementsEqual(right.dropFirst(common))
+        return matches
+    }
+
+    private static func matchesReading(_ candidate: ArraySlice<Character>, _ reading: [Character]) -> Bool {
+        if candidate.elementsEqual(reading) { return true }
+        guard abs(candidate.count - reading.count) <= 1 else { return false }
+        let candidate = Array(candidate)
+        let common = zip(candidate, reading).prefix { $0 == $1 }.count
+        if candidate.count == reading.count {
+            return common < candidate.count && candidate.dropFirst(common + 1).elementsEqual(reading.dropFirst(common + 1))
+        }
+        if candidate.count == reading.count + 1 {
+            guard common > 0, common < reading.count else { return false }
+            return candidate.dropFirst(common + 1).elementsEqual(reading.dropFirst(common))
+        }
+        guard common > 0, common < candidate.count else { return false }
+        return candidate.dropFirst(common).elementsEqual(reading.dropFirst(common + 1))
     }
 }

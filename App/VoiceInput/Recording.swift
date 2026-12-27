@@ -113,12 +113,15 @@ extension VoiceApp {
             session.timer?.cancel()
             try Task.checkCancellation()
             if let error = session.error { throw error }
-            let raw = recognition.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = recognition.trimmed()
+            let raw = trimmed.text
             guard !raw.isEmpty else { throw RPCError("NO_SPEECH", L10n.text("発話を認識できませんでした。", "Could not recognize any speech.")) }
             session.state = .correcting
             refreshMenu()
             let correction = await corrector.correct(raw, terms: useDictionaryCorrection ? session.terms : [],
-                                                      profile: session.profile, session: session.modelSession)
+                                                      profile: session.profile,
+                                                      confidenceSpans: trimmed.confidenceSpans,
+                                                      session: session.modelSession)
             try Task.checkCancellation()
             let refined = await corrector.refine(correction.text, session: session.refinementSession)
             try Task.checkCancellation()

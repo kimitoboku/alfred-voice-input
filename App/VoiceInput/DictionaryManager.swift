@@ -182,23 +182,22 @@ private struct DictionaryManager: View {
         let canonical = clean(word)
         let kana = clean(reading)
         guard !canonical.isEmpty, !loadError else { return }
-        do {
-            let added = try store.createTerm(.init(canonical: canonical, profile: registrationProfile,
-                                                   reading: kana.isEmpty ? nil : kana)).term
-            app.scheduleLexicon()
-            word = ""
-            reading = ""
-            wordFocused = true
-            error = nil
-            message = L10n.text("「\(added.canonical)」を登録しました。", "Added “\(added.canonical)”.")
-            load(page: 0)
-            if terms.contains(where: { $0.id == added.id }) { selection = added.id }
-        } catch DictionaryError.termAlreadyExists {
-            error = L10n.text("登録先に同じ表記があります。削除済みの場合は一覧から復元できます。", "The same spelling already exists in this profile. If it was deleted, restore it from the list.")
-        } catch DictionaryError.invalidArgument {
-            error = L10n.text("表記と読みはそれぞれ1,024バイト以内で入力してください。", "Spelling and reading must each be within 1,024 bytes.")
-        } catch {
-            self.error = L10n.text("単語を登録できませんでした。", "Could not add the word.")
+        Task {
+            do {
+                guard let added = try await app.editTerm(
+                    nil, store: store, initialWord: canonical,
+                    initialReading: kana, initialProfile: registrationProfile
+                ) else { return }
+                word = ""
+                reading = ""
+                wordFocused = true
+                error = nil
+                message = L10n.text("「\(added.canonical)」を登録しました。", "Added “\(added.canonical)”.")
+                load(page: 0)
+                if terms.contains(where: { $0.id == added.id }) { selection = added.id }
+            } catch {
+                await app.presentError(error)
+            }
         }
     }
 
@@ -206,7 +205,7 @@ private struct DictionaryManager: View {
         guard let term = selectedTerm else { return }
         Task {
             do {
-                try await app.editTerm(term, store: store)
+                _ = try await app.editTerm(term, store: store)
                 load(page: page)
             } catch {
                 await app.presentError(error)

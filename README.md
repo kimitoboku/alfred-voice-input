@@ -40,14 +40,14 @@ For recordings started through Alfred, AlfredVoiceInput needs microphone access.
 
 | Feature | In Settings |
 | --- | --- |
-| User dictionary | Open **Dictionary and Correction → Manage Dictionary…** to add, search, edit, delete, or restore terms. When all profiles are displayed, new terms go to the global profile. Use **Dictionary Files** to import or export JSON. |
+| User dictionary | Open **Dictionary and Correction → Manage Dictionary…** to add, search, edit, delete, or restore terms. In the add/edit screen, you can generate and regenerate spelling variant candidates with the on-device model. When all profiles are displayed, new terms go to the global profile. Use **Dictionary Files** to import or export JSON. |
 | Recognition history | Open **Input and History → Show History…** to search, view, and copy saved transcriptions. **Manage History** provides correction, reversal of approved corrections, and deletion. |
 | Transcription refinement | Under **Dictionary and Correction**, enable **Refine transcriptions with Foundation Models** and save. Use **Edit…** for profile specific prompts. |
 | Launch at login | Enable it under **General**. |
 
 Refinement uses Apple's on-device model when it supports the selected language and is off by default. The standard prompt keeps the language of the transcript. To customize it per app, select or create a profile in the prompt editor, save the prompt, and choose **Assign This Profile to an App…**. The same assignment applies to the dictionary. A profile pinned with `vp` takes precedence. If the model is unavailable or a refinement changes protected content such as numbers or code, the original text is returned.
 
-Dictionary learning takes effect when you approve vocabulary suggestions from a correction. Apple Dictation vocabulary hints and the experimental custom language model can be configured under **Dictionary and Correction**.
+Dictionary learning takes effect when you approve vocabulary suggestions from a correction. The dictionary's vocabulary is provided to speech recognition as hints. Vocabulary hints and the experimental custom language model can be configured under **Dictionary and Correction**.
 
 ## Stored data
 

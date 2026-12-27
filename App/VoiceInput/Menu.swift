@@ -25,7 +25,10 @@ extension VoiceApp {
             addMenuItem(L10n.text("最後の結果をコピー", "Copy Last Result"), #selector(menuCopy), to: menu)
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        addMenuItem(L10n.text("設定…", "Settings…"), #selector(menuSettings), to: menu)
+        addMenuItem(L10n.text("ユーザー辞書", "User Dictionary"), #selector(menuDictionary), to: menu)
+        addMenuItem(L10n.text("認識履歴", "Recognition History"), #selector(menuHistory), to: menu)
+        menu.addItem(.separator())
+        addMenuItem(L10n.text("設定", "Settings"), #selector(menuSettings), to: menu)
         let quit = menu.addItem(withTitle: L10n.text("終了", "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         statusItem.menu = menu
@@ -64,6 +67,14 @@ extension VoiceApp {
             guard let text = try findRecent(nil).transcript else { throw notFound() }
             try InputTarget.copy(text)
         } catch { Task { await presentError(error) } }
+    }
+
+    @objc func menuDictionary() {
+        showDictionaryManager()
+    }
+
+    @objc func menuHistory() {
+        showHistory()
     }
 
     @objc func menuSettings() {

@@ -18,6 +18,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     var dictionaryWindow: NSWindow?
     var historyWindow: NSWindow?
     var currentDialog: VoiceDialog?
+    var variantFormController: DictionaryVariantFormController?
     var microphonePermissionTask: Task<Void, Never>?
     var lexicon: CustomLexicon?
     let defaults = UserDefaults.standard

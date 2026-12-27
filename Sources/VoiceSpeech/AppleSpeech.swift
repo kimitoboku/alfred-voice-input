@@ -2,6 +2,7 @@ import AVFAudio
 import CoreMedia
 import Foundation
 import Speech
+import VoiceCore
 
 @available(macOS 26.0, *)
 public struct SpeechAssetInspector: Sendable {
@@ -105,21 +106,30 @@ public actor AppleSpeechStreamingSession {
     public init(configuration: SpeechSessionConfiguration = .init(), customLanguage: SFSpeechLanguageModel.Configuration? = nil) {
         self.configuration = configuration
         let locale = Locale(identifier: configuration.localeIdentifier)
-        let context = AnalysisContext()
+        let context = Self.makeAnalysisContext(for: configuration)
         if configuration.backend == .appleDictation {
-            context.contextualStrings[.general] = Array(configuration.contextualStrings.prefix(100))
-        }
-
-        switch configuration.backend {
-        case .appleDictation:
             var preset = DictationTranscriber.Preset.progressiveShortDictation
+            preset.attributeOptions.insert(.transcriptionConfidence)
             if let customLanguage { preset.contentHints.insert(.customizedLanguage(modelConfiguration: customLanguage)) }
-            let transcriber = DictationTranscriber(locale: locale, preset: preset)
+            let transcriber = DictationTranscriber(
+                locale: locale,
+                contentHints: preset.contentHints,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions
+            )
             dictation = transcriber
             speechTranscriber = nil
             module = transcriber
-        case .appleSpeech:
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        } else {
+            var preset = SpeechTranscriber.Preset.progressiveTranscription
+            preset.attributeOptions.insert(.transcriptionConfidence)
+            let transcriber = SpeechTranscriber(
+                locale: locale,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions
+            )
             dictation = nil
             speechTranscriber = transcriber
             module = transcriber
@@ -129,6 +139,30 @@ public actor AppleSpeechStreamingSession {
         let pair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(128))
         inputStream = pair.stream
         inputContinuation = pair.continuation
+    }
+
+    /// Supplies dictionary hints to the analyzer for both backends. Apple
+    /// documents `contextualStrings` for DictationTranscriber; whether
+    /// SpeechTranscriber honors them is OS-defined, so hints are best-effort.
+    nonisolated static func makeAnalysisContext(for configuration: SpeechSessionConfiguration) -> AnalysisContext {
+        let context = AnalysisContext()
+        if !configuration.contextualStrings.isEmpty {
+            context.contextualStrings[.general] = Array(configuration.contextualStrings.prefix(100))
+        }
+        return context
+    }
+
+    nonisolated static func confidenceSpans(in text: AttributedString) -> [ConfidenceSpan] {
+        var spans: [ConfidenceSpan] = []
+        var offset = 0
+        for run in text.runs {
+            let length = String(text[run.range].characters).utf16.count
+            if length > 0, let confidence = run.transcriptionConfidence {
+                spans.append(ConfidenceSpan(location: offset, length: length, value: confidence))
+            }
+            offset += length
+        }
+        return spans
     }
 
     public var backend: SpeechBackend { configuration.backend }
@@ -266,11 +300,21 @@ public actor AppleSpeechStreamingSession {
     }
 
     private func consume(_ result: DictationTranscriber.Result) {
-        assembler.ingest(range: result.range, text: String(result.text.characters), isFinal: result.isFinal)
+        assembler.ingest(
+            range: result.range,
+            text: String(result.text.characters),
+            isFinal: result.isFinal,
+            confidenceSpans: Self.confidenceSpans(in: result.text)
+        )
     }
 
     private func consume(_ result: SpeechTranscriber.Result) {
-        assembler.ingest(range: result.range, text: String(result.text.characters), isFinal: result.isFinal)
+        assembler.ingest(
+            range: result.range,
+            text: String(result.text.characters),
+            isFinal: result.isFinal,
+            confidenceSpans: Self.confidenceSpans(in: result.text)
+        )
     }
 
     private func recordAnalyzerError(_ error: Error) {
@@ -280,7 +324,12 @@ public actor AppleSpeechStreamingSession {
 
 struct TranscriptAssembler: Sendable {
     private var segments: [SpeechTranscriptSegment] = []
-    mutating func ingest(range: CMTimeRange, text: String, isFinal: Bool) {
+    mutating func ingest(
+        range: CMTimeRange,
+        text: String,
+        isFinal: Bool,
+        confidenceSpans: [ConfidenceSpan] = []
+    ) {
         let start = range.start.seconds
         let duration = range.duration.seconds
         let validStart = start.isFinite ? max(0, start) : 0
@@ -299,7 +348,13 @@ struct TranscriptAssembler: Sendable {
             Self.overlaps($0, start: validStart, end: validEnd, includeZeroLength: !isFinal)
                 && (isFinal || !$0.isFinal)
         }
-        segments.append(SpeechTranscriptSegment(startTime: validStart, endTime: validEnd, text: text, isFinal: isFinal))
+        segments.append(SpeechTranscriptSegment(
+            startTime: validStart,
+            endTime: validEnd,
+            text: text,
+            isFinal: isFinal,
+            confidenceSpans: confidenceSpans
+        ))
         segments.sort { lhs, rhs in
             if lhs.startTime == rhs.startTime { return lhs.endTime < rhs.endTime }
             return lhs.startTime < rhs.startTime
@@ -308,7 +363,23 @@ struct TranscriptAssembler: Sendable {
 
     func transcript() -> SpeechTranscript {
         let finalized = segments.filter(\.isFinal)
-        return SpeechTranscript(text: finalized.map(\.text).joined(), segments: finalized)
+        var offset = 0
+        var spans: [ConfidenceSpan] = []
+        for segment in finalized {
+            for span in segment.confidenceSpans {
+                spans.append(ConfidenceSpan(
+                    location: offset + span.location,
+                    length: span.length,
+                    value: span.value
+                ))
+            }
+            offset += segment.text.utf16.count
+        }
+        return SpeechTranscript(
+            text: finalized.map(\.text).joined(),
+            segments: finalized,
+            confidenceSpans: spans
+        )
     }
 
     private static func overlaps(_ segment: SpeechTranscriptSegment, start: TimeInterval, end: TimeInterval, includeZeroLength: Bool) -> Bool {
