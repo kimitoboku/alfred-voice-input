@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "録音を開始したときに、音声をこの Mac 上で文字に変換するためにマイクを使います。";
+"NSSpeechRecognitionUsageDescription" = "録音した発話をこの Mac 上で文字に変換するために音声認識を使います。";

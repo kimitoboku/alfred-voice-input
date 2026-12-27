@@ -1,0 +1,5 @@
+#!/bin/zsh
+set -euo pipefail
+source "${0:A:h}/common.sh"
+
+gui_action ui dictionary --id "${1:-}"

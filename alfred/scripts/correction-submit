@@ -1,0 +1,7 @@
+#!/bin/zsh
+set -euo pipefail
+source "${0:A:h}/common.sh"
+
+args=(ui correction)
+if [[ -n ${1:-} ]]; then args+=(--id "$1"); fi
+gui_action "${args[@]}"

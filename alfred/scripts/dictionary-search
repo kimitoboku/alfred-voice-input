@@ -1,0 +1,7 @@
+#!/bin/zsh
+set -euo pipefail
+source "${0:A:h}/common.sh"
+
+args=(dictionary search --query "${1:-}")
+if [[ -n ${VOICE_INPUT_PROFILE:-} ]]; then args+=(--profile "$VOICE_INPUT_PROFILE"); fi
+script_filter "${args[@]}"

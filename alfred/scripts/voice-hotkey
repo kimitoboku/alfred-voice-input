@@ -1,0 +1,9 @@
+#!/bin/zsh
+set -euo pipefail
+source "${0:A:h}/common.sh"
+
+args=(record toggle)
+if [[ -n ${alfred_focused_bundleid:-} ]]; then
+  args+=(--bundle-id "$alfred_focused_bundleid")
+fi
+record_action "${args[@]}"

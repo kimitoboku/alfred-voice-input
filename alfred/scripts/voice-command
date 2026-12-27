@@ -1,0 +1,12 @@
+#!/bin/zsh
+set -euo pipefail
+source "${0:A:h}/common.sh"
+
+case "${1:-}" in
+  start|stop|cancel|deliver)
+    record_action record "$1"
+    ;;
+  settings)
+    record_action ui settings
+    ;;
+esac
