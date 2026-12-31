@@ -21,6 +21,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     var recordingPanel: RecordingPanel?
     var variantFormController: DictionaryVariantFormController?
     var microphonePermissionTask: Task<Void, Never>?
+    private var closeWindowMonitor: Any?
     var lexicon: CustomLexicon?
     let defaults = UserDefaults.standard
     let memoryMonitor = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
@@ -216,10 +217,18 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         workspace.addObserver(self, selector: #selector(focusChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         configureShortcut()
+        closeWindowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "w",
+                  let window = event.window ?? NSApp.keyWindow else { return event }
+            window.performClose(nil)
+            return nil
+        }
         refreshMenu()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let closeWindowMonitor { NSEvent.removeMonitor(closeWindowMonitor) }
         historyMaintenance?.cancel()
         shortcutMonitor.stop()
     }
