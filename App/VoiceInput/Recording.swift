@@ -30,7 +30,12 @@ extension VoiceApp {
             session.dictionaryVersion = (try? store?.currentRevision()) ?? 0
 
             let phrases = useContextualStrings ? session.terms.prefix(40).map(\.canonical) : []
-            let configuration = SpeechSessionConfiguration(backend: session.backend, localeIdentifier: available.localeIdentifier, contextualStrings: phrases)
+            let configuration = SpeechSessionConfiguration(
+                backend: session.backend,
+                localeIdentifier: available.localeIdentifier,
+                contextualStrings: phrases,
+                maximumDuration: TimeInterval(session.maximumDuration)
+            )
             let snapshot = CustomLexicon.Snapshot(profile: session.profile, revision: session.dictionaryVersion,
                                                   localeIdentifier: available.localeIdentifier, terms: session.terms)
             let allowCustom = session.backend == .appleDictation && defaults.bool(forKey: "customLanguage")
@@ -59,16 +64,18 @@ extension VoiceApp {
             let allowModel = !memoryPressure && allows("foundationModels", for: session.bundleID)
             session.modelSession = corrector.makeModelSession(allowed: allowModel && useDictionaryCorrection && useFoundationModels,
                                                               localeIdentifier: available.localeIdentifier)
-            let prompt = TranscriptRefinement.prompt(for: session.profile, overrides: correctionPrompts)
+            let prompt = TranscriptRefinement.prompt(for: session.profile, overrides: correctionPrompts,
+                                                     learnedStyles: learnedStyleByProfile)
             session.refinementSession = corrector.makeRefinementSession(allowed: allowModel && useTranscriptRefinement,
                                                                         prompt: prompt, localeIdentifier: available.localeIdentifier)
             refreshMenu()
+            startPreview(session)
             if session.stopRequested {
                 _ = try stop(session)
             } else {
                 session.timer = Task {
                     do {
-                        try await Task.sleep(for: .seconds(60))
+                        try await Task.sleep(for: .seconds(session.maximumDuration))
                         if active === session, session.state == .recording { _ = try stop(session) }
                     } catch {}
                 }
@@ -83,6 +90,7 @@ extension VoiceApp {
 
     func failCapture(_ session: Session) {
         session.timer?.cancel()
+        endPreview(session)
         session.state = .transcribing
         session.work = Task {
             await session.capture?.cancel()
@@ -118,14 +126,26 @@ extension VoiceApp {
             guard !raw.isEmpty else { throw RPCError("NO_SPEECH", L10n.text("発話を認識できませんでした。", "Could not recognize any speech.")) }
             session.state = .correcting
             refreshMenu()
+            if session.mode != .dictation {
+                try await runSelectionCommand(raw, session: session)
+                return
+            }
             let correction = await corrector.correct(raw, terms: useDictionaryCorrection ? session.terms : [],
                                                       profile: session.profile,
                                                       confidenceSpans: trimmed.confidenceSpans,
                                                       session: session.modelSession)
             try Task.checkCancellation()
-            let refined = await corrector.refine(correction.text, session: session.refinementSession)
-            try Task.checkCancellation()
-            let finalText = refined ?? correction.text
+            var finalText = correction.text
+            var translated = false
+            if let translatedText = await translation(correction.text, session: session) {
+                finalText = translatedText
+                translated = true
+            }
+            if !translated {
+                let refined = await corrector.refine(correction.text, session: session.refinementSession)
+                try Task.checkCancellation()
+                finalText = refined ?? correction.text
+            }
             session.foundationModelRefined = finalText != correction.text
             session.transcript = finalText
             if retainHistory, allows("history", for: session.bundleID), let store {
@@ -158,6 +178,58 @@ extension VoiceApp {
             if session.error == nil { session.error = recordingError(error) }
             complete(session, state: .error)
         }
+    }
+
+    func startPreview(_ session: Session) {
+        guard let stream = session.capture?.previews else { return }
+        if recordingPanel == nil { recordingPanel = RecordingPanel() }
+        recordingPanel?.show(state: session.state.label)
+        session.previewTask?.cancel()
+        session.previewTask = Task { [weak self, weak session] in
+            for await preview in stream {
+                guard let self, let session, self.active === session, session.state == .recording else { break }
+                self.recordingPanel?.update(preview: preview)
+            }
+        }
+    }
+
+    func endPreview(_ session: Session) {
+        session.previewTask?.cancel()
+        session.previewTask = nil
+        recordingPanel?.hide()
+    }
+
+    private func runSelectionCommand(_ instruction: String, session: Session) async throws {
+        guard let selection = session.selection?.selectedText, !selection.isEmpty else {
+            throw RPCError("SELECTION_UNAVAILABLE", L10n.text("選択テキストを取得できませんでした。", "Could not read the selected text."))
+        }
+        guard instruction.utf8.count <= SelectionCommand.maximumInstructionBytes else {
+            throw RPCError("INVALID_ARGUMENT", L10n.text("指示が長すぎます（800 バイト以内）。", "The instruction is too long (maximum 800 bytes)."))
+        }
+        let kind: SelectionCommandKind = session.mode == .edit ? .edit : .ask
+        let allowed = !memoryPressure && allows("foundationModels", for: session.bundleID)
+        guard let output = await corrector.runSelectionCommand(
+            kind: kind, instruction: instruction, selection: selection,
+            allowed: allowed, localeIdentifier: session.localeIdentifier
+        ) else {
+            throw RPCError("MODEL_ERROR", L10n.text("選択テキストの処理に失敗しました。", "Could not process the selection command."))
+        }
+        try Task.checkCancellation()
+        session.foundationModelRefined = true
+        session.transcript = output
+        complete(session, state: .ready)
+    }
+
+    private func translation(_ text: String, session: Session) async -> String? {
+        guard session.requestedProfile == nil, let target = session.translationTarget,
+              ["ja", "en"].contains(target),
+              let source = Locale(identifier: session.localeIdentifier).language.languageCode?.identifier.lowercased(),
+              ["ja", "en"].contains(source), source != target,
+              text.utf8.count <= TranscriptRefinement.maximumInputBytes,
+              !memoryPressure,
+              allows("foundationModels", for: session.bundleID) else { return nil }
+        return await corrector.translate(text, sourceLanguage: source, targetLanguage: target,
+                                         allowed: true, localeIdentifier: session.localeIdentifier)
     }
 
     func makeLexiconSnapshot(profile: String) -> CustomLexicon.Snapshot? {

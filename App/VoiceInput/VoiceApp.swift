@@ -18,6 +18,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     var dictionaryWindow: NSWindow?
     var historyWindow: NSWindow?
     var currentDialog: VoiceDialog?
+    var recordingPanel: RecordingPanel?
     var variantFormController: DictionaryVariantFormController?
     var microphonePermissionTask: Task<Void, Never>?
     var lexicon: CustomLexicon?
@@ -41,6 +42,18 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     var autoPaste: Bool { defaults.object(forKey: "autoPaste") as? Bool ?? true }
     var useFoundationModels: Bool { defaults.bool(forKey: "foundationModels") }
     var useTranscriptRefinement: Bool { defaults.bool(forKey: "foundationModelPostprocessing") }
+    var autoLearnCorrections: Bool { defaults.bool(forKey: "autoLearnCorrections") }
+    var recordingDurationSeconds: Int {
+        RecordingDuration.resolvedSeconds(defaults.object(forKey: "recordingDurationSeconds") as? Int)
+    }
+    var translationTargetLanguage: String? {
+        guard let value = defaults.string(forKey: "translationTargetLanguage"), ["ja", "en"].contains(value) else { return nil }
+        return value
+    }
+    var learnedStyleByProfile: [String: String] {
+        get { defaults.dictionary(forKey: "learnedStyleByProfile") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "learnedStyleByProfile") }
+    }
     var correctionPrompts: [String: String] {
         get { defaults.dictionary(forKey: "foundationModelCorrectionPrompts") as? [String: String] ?? [:] }
         set { defaults.set(newValue, forKey: "foundationModelCorrectionPrompts") }
@@ -77,6 +90,9 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         let bundleID: String?
         let requestedProfile: String?
         let localeIdentifier: String
+        let mode: RecordingMode
+        let maximumDuration: Int
+        let translationTarget: String?
         var state: State = .initializing
         var stopRequested = false
         var focusChanged = false
@@ -97,13 +113,21 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         var refinementSession: LanguageModelSession?
         var foundationModelRefined = false
         var stopped: ContinuousClock.Instant?
+        var selection: SelectionSnapshot?
+        var previewTask: Task<Void, Never>?
 
-        init(target: InputTarget?, bundleID: String?, profile: String?, backend: SpeechBackend, localeIdentifier: String) {
+        init(target: InputTarget?, bundleID: String?, profile: String?, backend: SpeechBackend, localeIdentifier: String,
+             mode: RecordingMode = .dictation, maximumDuration: Int = RecordingDuration.defaultSeconds,
+             translationTarget: String? = nil, selection: SelectionSnapshot? = nil) {
             self.target = target
             self.bundleID = target?.bundleID ?? bundleID
             self.requestedProfile = profile
             self.backend = backend
             self.localeIdentifier = localeIdentifier
+            self.mode = mode
+            self.maximumDuration = maximumDuration
+            self.translationTarget = translationTarget
+            self.selection = selection
         }
 
         func reply(action: String? = nil, includeText: Bool = false) -> JSON {
@@ -113,6 +137,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
                 "label": .string(state.label),
                 "backend": .string(backend.rawValue),
                 "locale_identifier": .string(localeIdentifier),
+                "mode": .string(mode.rawValue),
             ]
             if let action { result["action"] = .string(action) }
             if let error { result["error"] = try? JSON(encoding: error) }
@@ -311,10 +336,21 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
             if recent.contains(where: { $0.state == .ready }) { status["can_deliver"] = .string("true") }
             return .object(status)
         case "record.start", "record.toggle":
-            if request.method == "record.toggle", let active { return try stop(active) }
+            var requestedMode: RecordingMode?
+            if let rawMode = params["mode"] {
+                guard let parsed = RecordingMode(rawValue: rawMode) else {
+                    throw invalid(L10n.text("録音モードが不正です。", "Invalid recording mode."))
+                }
+                requestedMode = parsed
+            }
+            if request.method == "record.toggle", let active {
+                if requestedMode == nil || requestedMode == active.mode { return try stop(active) }
+                throw busy()
+            }
             if let bundleID = params["bundle_id"], bundleID.utf8.count > 255 { throw invalid(L10n.text("Bundle ID が不正です。", "Invalid bundle ID.")) }
             if let profile = params["profile"], profile.utf8.count > 128 { throw invalid(L10n.text("プロファイル名が長すぎます。", "Profile name is too long.")) }
-            return try start(bundleID: params["bundle_id"], profile: params["profile"], useAlfred: params["alfred_paste"] == "true")
+            return try start(bundleID: params["bundle_id"], profile: params["profile"],
+                             useAlfred: params["alfred_paste"] == "true", mode: requestedMode ?? .dictation)
         case "record.stop":
             return try stop(findActive(params["session_id"]))
         case "record.cancel":
@@ -326,6 +362,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
             guard session.state == .ready, !session.delivered else { throw notFound() }
             try store?.deleteSession(id: session.id.uuidString)
             session.transcript = nil
+            session.selection = nil
             session.state = .cancelled
             notifyHistoryChanged()
             return session.reply(action: "cancel")
@@ -340,6 +377,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
             guard session.state == .ready, session.transcript != nil else { throw notFound() }
             guard !session.delivered else { throw alreadyDelivered() }
             session.delivered = true
+            session.selection = nil
             return session.reply(includeText: true)
         default:
             return try await routeData(request)
@@ -349,6 +387,30 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     func deliver(_ session: Session, automatic: Bool, useAlfred: Bool = false) throws -> JSON {
         guard session.state == .ready, let transcript = session.transcript else { throw notFound() }
         if automatic, session.delivered { throw alreadyDelivered() }
+        if session.mode != .dictation {
+            let wroteSelection = session.mode == .edit && automatic && autoPaste
+                && allows("paste", for: session.bundleID) && !session.focusChanged
+                && session.selection?.writeIfSafe(transcript) == true
+            if !wroteSelection { try InputTarget.copy(transcript) }
+            let note: String
+            if wroteSelection {
+                note = L10n.text("選択テキストを置き換えました", "Replaced the selected text")
+            } else if session.mode == .ask {
+                note = L10n.text("回答をクリップボードへコピーしました", "Copied the answer to the clipboard")
+            } else {
+                note = L10n.text("編集結果をクリップボードへコピーしました", "Copied the edited text to the clipboard")
+            }
+            session.selection = nil
+            lastDeliveryNote = note
+            session.delivered = true
+            refreshMenu()
+            return .object([
+                "action": .string("deliver"), "session_id": .string(session.id.uuidString),
+                "state": .string("ready"),
+                "delivery": .string(wroteSelection ? "paste" : "clipboard"),
+                "delivery_note": .string(note),
+            ])
+        }
         let fallback: InputTarget.Failure?
         if !automatic || !autoPaste || !allows("paste", for: session.bundleID) {
             fallback = .disabled
@@ -363,6 +425,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         let handoff = useAlfred && fallback == nil
         let note = fallback?.message
             ?? (handoff ? L10n.text("Alfred に貼り付けを引き渡しました", "Handed off pasting to Alfred") : L10n.text("入力欄に文字起こしを挿入しました", "Inserted transcription into the input field"))
+        session.selection = nil
         lastDeliveryNote = note
         session.delivered = true
         refreshMenu()
@@ -380,7 +443,8 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         RPCError("ALREADY_DELIVERED", L10n.text("結果の取得は完了しています。", "The result has already been retrieved."))
     }
 
-    func start(bundleID: String?, profile: String?, useAlfred: Bool = false) throws -> JSON {
+    func start(bundleID: String?, profile: String?, useAlfred: Bool = false,
+               mode: RecordingMode = .dictation) throws -> JSON {
         guard active == nil, !setupInProgress else { throw busy() }
         if microphonePermissionTask != nil || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             let returnWindow = NSApp.isActive && settingsWindow?.isKeyWindow == true ? settingsWindow : nil
@@ -390,9 +454,24 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
                 : L10n.text("設定画面の「権限」でマイクの許可を確認してください。", "Check microphone permission under Permissions in Settings.")
             return .object(["action": .string("permission_required"), "state": .string("idle"), "message": .string(message)])
         }
-        let session = Session(target: InputTarget.capture(expectedBundle: bundleID, checkFocusedField: !useAlfred),
-                              bundleID: bundleID, profile: profile ?? manualProfile, backend: backend,
-                              localeIdentifier: recognitionLocale)
+        var selection: SelectionSnapshot?
+        if mode != .dictation {
+            do {
+                selection = try SelectionSnapshot.capture(expectedBundle: bundleID, allowNonText: mode == .ask)
+            } catch let error as RPCError {
+                if error.code == "ACCESSIBILITY_REQUIRED" { showSettings() }
+                throw error
+            }
+        }
+        let target = mode == .dictation
+            ? InputTarget.capture(expectedBundle: bundleID, checkFocusedField: !useAlfred)
+            : nil
+        let session = Session(target: target,
+                              bundleID: selection?.bundleID ?? bundleID,
+                              profile: profile ?? manualProfile, backend: backend,
+                              localeIdentifier: recognitionLocale, mode: mode,
+                              maximumDuration: recordingDurationSeconds,
+                              translationTarget: translationTargetLanguage, selection: selection)
         active = session
         lastFailure = nil
         lastDeliveryNote = nil
@@ -416,6 +495,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
             session.stopRequested = true
         case .recording:
             session.timer?.cancel()
+            endPreview(session)
             session.state = .transcribing
             session.stopped = clock.now
             refreshMenu()
@@ -430,6 +510,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     func cancel(_ session: Session) {
         guard session.state != .cancelling else { return }
         session.timer?.cancel()
+        endPreview(session)
         let previous = session.work
         session.state = .cancelling
         previous?.cancel()
@@ -443,12 +524,14 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
 
     func complete(_ session: Session, state: State) {
         guard active === session else { return }
+        endPreview(session)
         session.timer?.cancel()
         session.timer = nil
         session.work = nil
         session.capture = nil
         session.terms = []
         session.modelSession = nil
+        if state != .ready { session.selection = nil }
         session.state = state
         active = nil
         recent.insert(session, at: 0)

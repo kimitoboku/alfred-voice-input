@@ -25,11 +25,14 @@ private struct SettingsDraft {
     var recordingShortcut: RecordingShortcut
     var backend: SpeechBackend
     var localeIdentifier: String
+    var recordingDurationSeconds: Int
     var fallback: Bool
     var hints: Bool
     var dictionary: Bool
     var foundationModels: Bool
     var transcriptRefinement: Bool
+    var translationTargetLanguage: String
+    var autoLearnCorrections: Bool
     var customLanguage: Bool
     var automaticPaste: Bool
     var retainHistory: Bool
@@ -39,11 +42,14 @@ private struct SettingsDraft {
         recordingShortcut = app.recordingShortcut
         backend = app.backend
         localeIdentifier = app.recognitionLocale
+        recordingDurationSeconds = app.recordingDurationSeconds
         fallback = app.defaults.bool(forKey: "allowFallback")
         hints = app.useContextualStrings
         dictionary = app.useDictionaryCorrection
         foundationModels = app.useFoundationModels
         transcriptRefinement = app.useTranscriptRefinement
+        translationTargetLanguage = app.translationTargetLanguage ?? ""
+        autoLearnCorrections = app.autoLearnCorrections
         customLanguage = app.defaults.bool(forKey: "customLanguage")
         automaticPaste = app.autoPaste
         retainHistory = app.retainHistory
@@ -57,11 +63,18 @@ private struct SettingsDraft {
         app.defaults.set(recordingShortcut.rawValue, forKey: "recordingShortcut")
         app.defaults.set(backend.rawValue, forKey: "backend")
         app.defaults.set(localeIdentifier, forKey: "recognitionLocale")
+        app.defaults.set(recordingDurationSeconds, forKey: "recordingDurationSeconds")
         app.defaults.set(fallback, forKey: "allowFallback")
         app.defaults.set(hints, forKey: "contextualStrings")
         app.defaults.set(dictionary, forKey: "dictionaryCorrection")
         app.defaults.set(foundationModels, forKey: "foundationModels")
         app.defaults.set(transcriptRefinement, forKey: "foundationModelPostprocessing")
+        if translationTargetLanguage.isEmpty {
+            app.defaults.removeObject(forKey: "translationTargetLanguage")
+        } else {
+            app.defaults.set(translationTargetLanguage, forKey: "translationTargetLanguage")
+        }
+        app.defaults.set(autoLearnCorrections, forKey: "autoLearnCorrections")
         app.defaults.set(customLanguage, forKey: "customLanguage")
         app.defaults.set(automaticPaste, forKey: "autoPaste")
         app.defaults.set(retainHistory, forKey: "retainHistory")
@@ -224,10 +237,26 @@ private struct SettingsView: View {
         ModelCheck(localeIdentifier: draft.localeIdentifier, revision: modelCheckRevision)
     }
 
-    private var languageOptions: [String] {
-        Set(availableLocales + [draft.localeIdentifier]).sorted { first, second in
-            recognitionLanguageName(first).localizedStandardCompare(recognitionLanguageName(second)) == .orderedAscending
-        }
+    private var languageGroups: [LocaleGroup] {
+        LocaleGrouping.group(availableLocales + [draft.localeIdentifier])
+    }
+
+    private var selectedLanguageKey: String {
+        LocaleGrouping.group([draft.localeIdentifier]).first?.key ?? draft.localeIdentifier
+    }
+
+    private var selectedGroup: LocaleGroup? {
+        languageGroups.first { $0.key == selectedLanguageKey }
+    }
+
+    private var languageSelection: Binding<String> {
+        Binding(
+            get: { selectedLanguageKey },
+            set: { key in
+                guard let first = languageGroups.first(where: { $0.key == key })?.identifiers.first else { return }
+                draft.localeIdentifier = first
+            }
+        )
     }
 
     private var canSave: Bool {
@@ -242,7 +271,7 @@ private struct SettingsView: View {
                 Section(L10n.text("権限", "Permissions")) {
                     microphonePermissionRow
                     permissionRow(L10n.text("アクセシビリティ", "Accessibility"), allowed: accessibilityAllowed, action: app.requestAccessibility)
-                    Text(L10n.text("アプリ独自の録音ショートカットや直接入力を使う場合に必要です。", "Required to use the app's own recording shortcuts or direct insertion."))
+                    Text(L10n.text("アプリ独自の録音ショートカット、直接入力、選択テキストの編集や質問を使う場合に必要です。", "Required to use the app's own recording shortcuts, direct insertion, or selection editing and questions."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
 
@@ -269,12 +298,27 @@ private struct SettingsView: View {
                 }
 
                 Section(L10n.text("音声認識", "Speech Recognition")) {
-                    Picker(L10n.text("認識言語", "Recognition Language"), selection: $draft.localeIdentifier) {
-                        ForEach(languageOptions, id: \.self) { identifier in
-                            Text(recognitionLanguageName(identifier)).tag(identifier)
+                    Picker(L10n.text("認識言語", "Recognition Language"), selection: languageSelection) {
+                        ForEach(languageGroups, id: \.key) { group in
+                            Text(LocaleGrouping.languageLabel(for: group.key)).tag(group.key)
                         }
                     }
                     .disabled(preparingBackend != nil)
+                    if let group = selectedGroup {
+                        if group.identifiers.count > 1 {
+                            Picker(L10n.text("地域", "Region"), selection: $draft.localeIdentifier) {
+                                ForEach(group.identifiers, id: \.self) { identifier in
+                                    Text(LocaleGrouping.regionLabel(for: identifier, allIdentifiers: group.identifiers)).tag(identifier)
+                                }
+                            }
+                            .disabled(preparingBackend != nil)
+                        } else if let only = group.identifiers.first {
+                            LabeledContent(L10n.text("地域", "Region")) {
+                                Text(LocaleGrouping.regionLabel(for: only, allIdentifiers: [only]))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Picker(L10n.text("認識エンジン", "Recognition Engine"), selection: $draft.backend) {
                         ForEach(SpeechBackend.allCases, id: \.self) { backend in
                             Text(backend.displayName).tag(backend)
@@ -289,6 +333,11 @@ private struct SettingsView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Toggle(L10n.text("同じ言語の準備済みモデルがある別のエンジンを使う", "Use another engine with a prepared model for the same language"), isOn: $draft.fallback)
+                    Picker(L10n.text("録音の最長", "Maximum Recording Length"), selection: $draft.recordingDurationSeconds) {
+                        ForEach(RecordingDuration.presets, id: \.self) { seconds in
+                            Text(L10n.text("\(seconds) 秒", "\(seconds) s")).tag(seconds)
+                        }
+                    }
                 }
 
                 Section(L10n.text("辞書と補正", "Dictionary and Correction")) {
@@ -296,6 +345,16 @@ private struct SettingsView: View {
                     Toggle(L10n.text("辞書に基づいて認識結果を補正する", "Correct transcriptions using the dictionary"), isOn: $draft.dictionary)
                     Toggle(L10n.text("Foundation Models で辞書の補正候補を選ぶ", "Select dictionary correction candidates with Foundation Models"), isOn: $draft.foundationModels)
                     Toggle(L10n.text("Foundation Models で文字起こしを後処理する", "Refine transcriptions with Foundation Models"), isOn: $draft.transcriptRefinement)
+                    Picker(L10n.text("翻訳先の言語", "Translation Target"), selection: $draft.translationTargetLanguage) {
+                        Text(L10n.text("翻訳しない", "Do not translate")).tag("")
+                        Text("日本語").tag("ja")
+                        Text("English").tag("en")
+                    }
+                    Text(L10n.text("翻訳先を設定すると、通常の録音をオンデバイスで翻訳します。vp で固定したプロファイルでは適用されません。", "When set, regular recordings are translated on-device. Manual profiles pinned with vp are not translated."))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Toggle(L10n.text("訂正から辞書へ自動登録", "Automatically add corrections to the dictionary"), isOn: $draft.autoLearnCorrections)
+                    Text(L10n.text("同じ訂正が別のセッションでも確認できた場合に限って自動承認します。既定はオフです。", "Automatically approves only when the same correction is seen in another session. Off by default."))
+                        .font(.callout).foregroundStyle(.secondary)
                     LabeledContent(L10n.text("プロファイル別の補正プロンプト", "Per-Profile Correction Prompts")) {
                         Button(L10n.text("編集…", "Edit…")) { editingPrompts = true }
                     }

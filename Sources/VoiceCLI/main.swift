@@ -39,7 +39,7 @@ struct AlfredAction: Encodable {
 
 let usage = L10n.text("""
 voice-cli health
-voice-cli record start|stop|toggle|cancel|status|deliver [--id UUID] [--bundle-id ID] [--no-delivery]
+voice-cli record start|stop|toggle|cancel|status|deliver [--id UUID] [--bundle-id ID] [--mode dictation|edit|ask] [--no-delivery]
 voice-cli session get|wait|claim-result --id UUID [--timeout 20s]
 voice-cli backend list|select [--backend-id ID]
 voice-cli dictionary search|add|disable [--query TEXT] [--word WORD] [--reading READING] [--id ID] [--profile NAME]
@@ -52,7 +52,7 @@ voice-cli ui settings|dictionary|add|correction [--id ID]
 スクリプトフィルター: --format alfred
 """, """
 voice-cli health
-voice-cli record start|stop|toggle|cancel|status|deliver [--id UUID] [--bundle-id ID] [--no-delivery]
+voice-cli record start|stop|toggle|cancel|status|deliver [--id UUID] [--bundle-id ID] [--mode dictation|edit|ask] [--no-delivery]
 voice-cli session get|wait|claim-result --id UUID [--timeout 20s]
 voice-cli backend list|select [--backend-id ID]
 voice-cli dictionary search|add|disable [--query TEXT] [--word WORD] [--reading READING] [--id ID] [--profile NAME]
@@ -240,7 +240,7 @@ func run() throws {
             }
             params[method == "dictionary.confirm" ? "changes" : "corrected_text"] = text
         case "--format", "--timeout", "--id", "--session", "--session-id", "--query", "--bundle-id",
-             "--backend-id", "--profile", "--word", "--reading", "--alias", "--misrecognition", "--kind", "--limit", "--cursor":
+             "--backend-id", "--profile", "--word", "--reading", "--alias", "--misrecognition", "--kind", "--limit", "--cursor", "--mode":
             guard !args.isEmpty else { throw RPCError("INVALID_ARGUMENT", L10n.text("オプションの値がありません。", "Missing option value.")) }
             let value = args.removeFirst()
             if option == "--format" {

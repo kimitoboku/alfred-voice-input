@@ -1,5 +1,11 @@
 import Foundation
 
+public enum RecordingMode: String, Codable, Sendable, CaseIterable {
+    case dictation
+    case edit
+    case ask
+}
+
 public struct Request: Codable, Sendable, Equatable {
     public let version: Int
     public let request_id: UUID

@@ -30,7 +30,9 @@ To open the app without Alfred, launch it and select **Settings…** from the mi
 
 ## Recording and input
 
-Place the cursor in an input field and press the recording hotkey. Press it again to stop and finalize the transcription. A recording can last up to 60 seconds.
+Place the cursor in an input field and press the recording hotkey. Press it again to stop and finalize the transcription. A recording can last up to 60 seconds by default; choose 30, 60, 120, 180, or 300 seconds under **Speech Recognition → Maximum Recording Length**. The setting applies to the next recording.
+
+If a recording stops automatically at the time limit, pressing the recording hotkey again starts a new recording instead of retrieving the stopped result. Retrieve it with **Copy Last Result** in the menu bar, `voice` in Alfred, or `voice-cli record deliver --id <session id>`.
 
 If the app where recording started is still in the foreground, Alfred pastes into the current input field. If you switch apps or use a terminal, the result is copied to the clipboard. After transcription, you can also retrieve the result from **Copy Last Result** in the menu bar or from `voice` in Alfred.
 
@@ -43,6 +45,10 @@ For recordings started through Alfred, AlfredVoiceInput needs microphone access.
 | User dictionary | Open **Dictionary and Correction → Manage Dictionary…** to add, search, edit, delete, or restore terms. In the add/edit screen, you can generate and regenerate spelling variant candidates with the on-device model. When all profiles are displayed, new terms go to the global profile. Use **Dictionary Files** to import or export JSON. |
 | Recognition history | Open **Input and History → Show History…** to search, view, and copy saved transcriptions. **Manage History** provides correction, reversal of approved corrections, and deletion. |
 | Transcription refinement | Under **Dictionary and Correction**, enable **Refine transcriptions with Foundation Models** and save. Use **Edit…** for profile specific prompts. |
+| Offline translation | Under **Dictionary and Correction**, choose a **Translation Target** (`ja` or `en`). Regular recordings are translated on-device; leave it unset to keep the original language. Profiles pinned with `vp` are not translated. |
+| Selection commands | Optional Alfred hotkeys for Edit and Ask run `voice-cli record start --mode edit|ask` style commands on the current selection. Accessibility permission is required for the target app. Edit replaces the selection when it still matches; otherwise, and for Ask, the result is copied to the clipboard. |
+| Automatic dictionary learning | Under **Dictionary and Correction**, enable **Automatically add corrections to the dictionary**. Off by default. A correction is auto-approved only after the same correction is seen in another session; the confirmation dialog can keep it pending with **Hold**. |
+| Learned style | After submitting a Rewriting correction, choose **Extract Style Preference…** to preview and adopt a per-profile style instruction. View or delete saved instructions in **Edit…** for correction prompts. |
 | Launch at login | Enable it under **General**. |
 
 Refinement uses Apple's on-device model when it supports the selected language and is off by default. The standard prompt keeps the language of the transcript. To customize it per app, select or create a profile in the prompt editor, save the prompt, and choose **Assign This Profile to an App…**. The same assignment applies to the dictionary. A profile pinned with `vp` takes precedence. If the model is unavailable or a refinement changes protected content such as numbers or code, the original text is returned.

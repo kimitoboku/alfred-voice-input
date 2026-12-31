@@ -102,6 +102,9 @@ public actor AppleSpeechStreamingSession {
     private var analyzerError: Error?
     private let analysisContext: AnalysisContext
     private var resultTask: Task<Void, Never>?
+    private nonisolated let previewStream: AsyncStream<String>
+    private let previewContinuation: AsyncStream<String>.Continuation
+    private var lastPreview: String?
 
     public init(configuration: SpeechSessionConfiguration = .init(), customLanguage: SFSpeechLanguageModel.Configuration? = nil) {
         self.configuration = configuration
@@ -139,7 +142,13 @@ public actor AppleSpeechStreamingSession {
         let pair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(128))
         inputStream = pair.stream
         inputContinuation = pair.continuation
+
+        let previewPair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        previewStream = previewPair.stream
+        previewContinuation = previewPair.continuation
     }
+
+    public nonisolated var previews: AsyncStream<String> { previewStream }
 
     /// Supplies dictionary hints to the analyzer for both backends. Apple
     /// documents `contextualStrings` for DictationTranscriber; whether
@@ -240,7 +249,10 @@ public actor AppleSpeechStreamingSession {
 
     public func finish() async throws -> SpeechTranscript {
         guard state == .recording || state == .finishing else {
-            if state == .finished { return assembler.transcript() }
+            if state == .finished {
+                previewContinuation.finish()
+                return assembler.transcript()
+            }
             throw SpeechSessionError.invalidState(String(describing: state))
         }
         if audioSeconds == 0 {
@@ -259,6 +271,7 @@ public actor AppleSpeechStreamingSession {
         }
         if let resultTask { await resultTask.value }
         state = .finished
+        previewContinuation.finish()
         if let analyzerError {
             throw SpeechSessionError.analyzerFailed(String(describing: analyzerError))
         }
@@ -266,6 +279,7 @@ public actor AppleSpeechStreamingSession {
     }
 
     public func cancel() async {
+        previewContinuation.finish()
         guard state != .cancelled, state != .finished else { return }
         state = .cancelled
         inputContinuation.finish()
@@ -306,6 +320,7 @@ public actor AppleSpeechStreamingSession {
             isFinal: result.isFinal,
             confidenceSpans: Self.confidenceSpans(in: result.text)
         )
+        publishPreview()
     }
 
     private func consume(_ result: SpeechTranscriber.Result) {
@@ -315,6 +330,14 @@ public actor AppleSpeechStreamingSession {
             isFinal: result.isFinal,
             confidenceSpans: Self.confidenceSpans(in: result.text)
         )
+        publishPreview()
+    }
+
+    private func publishPreview() {
+        let preview = assembler.previewText()
+        guard preview != lastPreview else { return }
+        lastPreview = preview
+        previewContinuation.yield(preview)
     }
 
     private func recordAnalyzerError(_ error: Error) {
@@ -359,6 +382,16 @@ struct TranscriptAssembler: Sendable {
             if lhs.startTime == rhs.startTime { return lhs.endTime < rhs.endTime }
             return lhs.startTime < rhs.startTime
         }
+    }
+
+    func previewText() -> String {
+        segments
+            .sorted { lhs, rhs in
+                if lhs.startTime == rhs.startTime { return lhs.endTime < rhs.endTime }
+                return lhs.startTime < rhs.startTime
+            }
+            .map(\.text)
+            .joined()
     }
 
     func transcript() -> SpeechTranscript {

@@ -3,6 +3,12 @@ set -euo pipefail
 source "${0:A:h}/common.sh"
 
 args=(record toggle)
+if [[ $# -gt 0 && -n ${1:-} ]]; then
+  case "$1" in
+    dictation|edit|ask) args+=(--mode "$1") ;;
+    *) print -u2 -- "Unknown mode: $1"; exit 1 ;;
+  esac
+fi
 if [[ -n ${alfred_focused_bundleid:-} ]]; then
   args+=(--bundle-id "$alfred_focused_bundleid")
 fi

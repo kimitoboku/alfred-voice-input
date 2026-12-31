@@ -611,6 +611,114 @@
 				<true/>
 			</dict>
 		</dict>
+		<dict>
+			<key>uid</key>
+			<string>edit-hotkey</string>
+			<key>type</key>
+			<string>alfred.workflow.trigger.hotkey</string>
+			<key>version</key>
+			<integer>2</integer>
+			<key>config</key>
+			<dict>
+				<key>action</key>
+				<integer>0</integer>
+				<key>argument</key>
+				<integer>0</integer>
+				<key>hotkey</key>
+				<integer>0</integer>
+				<key>hotmod</key>
+				<integer>0</integer>
+				<key>hotstring</key>
+				<string></string>
+				<key>leftcursor</key>
+				<false/>
+				<key>modsmode</key>
+				<integer>0</integer>
+				<key>relatedAppsMode</key>
+				<integer>0</integer>
+				<key>focusedappvariable</key>
+				<true/>
+				<key>focusedappvariablename</key>
+				<string>alfred_focused_bundleid</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>uid</key>
+			<string>edit-action</string>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>version</key>
+			<integer>1</integer>
+			<key>config</key>
+			<dict>
+				<key>script</key>
+				<string>VOICE_INPUT_HANDOFF=1 ./scripts/voice-hotkey edit</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+				<key>concurrently</key>
+				<true/>
+				<key>escaping</key>
+				<integer>102</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>uid</key>
+			<string>ask-hotkey</string>
+			<key>type</key>
+			<string>alfred.workflow.trigger.hotkey</string>
+			<key>version</key>
+			<integer>2</integer>
+			<key>config</key>
+			<dict>
+				<key>action</key>
+				<integer>0</integer>
+				<key>argument</key>
+				<integer>0</integer>
+				<key>hotkey</key>
+				<integer>0</integer>
+				<key>hotmod</key>
+				<integer>0</integer>
+				<key>hotstring</key>
+				<string></string>
+				<key>leftcursor</key>
+				<false/>
+				<key>modsmode</key>
+				<integer>0</integer>
+				<key>relatedAppsMode</key>
+				<integer>0</integer>
+				<key>focusedappvariable</key>
+				<true/>
+				<key>focusedappvariablename</key>
+				<string>alfred_focused_bundleid</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>uid</key>
+			<string>ask-action</string>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>version</key>
+			<integer>1</integer>
+			<key>config</key>
+			<dict>
+				<key>script</key>
+				<string>VOICE_INPUT_HANDOFF=1 ./scripts/voice-hotkey ask</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+				<key>concurrently</key>
+				<true/>
+				<key>escaping</key>
+				<integer>102</integer>
+			</dict>
+		</dict>
 	</array>
 	<key>connections</key>
 	<dict>
@@ -619,6 +727,46 @@
 			<dict>
 				<key>destinationuid</key>
 				<string>record-action</string>
+			</dict>
+		</array>
+		<key>edit-hotkey</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>edit-action</string>
+			</dict>
+		</array>
+		<key>ask-hotkey</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>ask-action</string>
+			</dict>
+		</array>
+		<key>edit-action</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>record-notice-filter</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+		</array>
+		<key>ask-action</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>record-notice-filter</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
 			</dict>
 		</array>
 		<key>voice-keyword</key>

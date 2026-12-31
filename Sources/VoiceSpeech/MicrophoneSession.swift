@@ -86,6 +86,8 @@ public final class MicrophoneSession {
         analyzer = AppleSpeechStreamingSession(configuration: configuration, customLanguage: customLanguage)
     }
 
+    public var previews: AsyncStream<String> { analyzer.previews }
+
     public func start(onFailure: @escaping @MainActor @Sendable () -> Void) async throws {
         let targetFormat = try await analyzer.prepare()
         try Task.checkCancellation()

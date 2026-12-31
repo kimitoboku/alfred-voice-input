@@ -114,6 +114,209 @@ final class VoiceDictionaryTests: XCTestCase {
         XCTAssertEqual(try store.correction(id: change.id)?.afterText, "")
     }
 
+    private let autoApprovalBundleID = "com.example.autolearn"
+
+    private func makeChange(canonical: String = "Envoy", variant: String = "エンボイ") -> DictionaryStore.CorrectionChange {
+        .init(canonical: canonical, variant: variant, kind: .misrecognition, mode: .suggest, profile: "global")
+    }
+
+    private func makeSession(_ store: DictionaryStore, bundleID: String? = "com.example.autolearn", text: String = "エンボイ") throws -> DictionaryStore.Session {
+        try store.createSession(.init(bundleID: bundleID, backendID: "test", modelID: "test", rawText: text, finalText: text))
+    }
+
+    private func makeCorrection(_ store: DictionaryStore, sessionID: String, correctedText: String = "Envoy") throws -> DictionaryStore.CorrectionSubmission {
+        try store.submitCorrection(sessionID: sessionID, correctedText: correctedText)
+    }
+
+    private func makeTarget(_ store: DictionaryStore, canonical: String = "Envoy", reading: String? = "えんぼい") throws -> DictionaryStore.Term {
+        try store.createTerm(.init(canonical: canonical, profile: "global", reading: reading)).term
+    }
+
+    private func addEvidenceCorrection(_ store: DictionaryStore, bundleID: String? = "com.example.autolearn") throws -> DictionaryStore.CorrectionSubmission {
+        let session = try makeSession(store, bundleID: bundleID)
+        return try makeCorrection(store, sessionID: session.id)
+    }
+
+    func testAutoApprovalFirstASRCorrectionIsHeldPending() throws {
+        let store = try makeStore()
+        let target = try makeTarget(store)
+        let first = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: first.id, change: makeChange()), .insufficientEvidence)
+        XCTAssertEqual(try store.correction(id: first.id)?.status, "pending")
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+        XCTAssertEqual(try store.term(id: target.id)?.confirmedCount, 0)
+    }
+
+    func testAutoApprovalApprovesSecondSessionWithSameBundle() throws {
+        let store = try makeStore()
+        let target = try makeTarget(store)
+        let first = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: first.id, change: makeChange()), .insufficientEvidence)
+        let second = try addEvidenceCorrection(store)
+        let result = try store.autoApproveCorrection(id: second.id, change: makeChange())
+        XCTAssertEqual(result, .approved(correctionID: second.id, revision: try store.currentRevision()))
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "confirmed")
+        let term = try XCTUnwrap(store.term(id: target.id))
+        XCTAssertTrue(term.variants.contains { $0.text == "エンボイ" && $0.kind == .misrecognition && $0.mode == .suggest && $0.enabled })
+        XCTAssertEqual(try store.candidates(in: "エンボイ").map(\.replacement), ["Envoy"])
+    }
+
+    func testAutoApprovalIgnoresSameSessionResends() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store)
+        let session = try makeSession(store)
+        let first = try makeCorrection(store, sessionID: session.id)
+        let second = try makeCorrection(store, sessionID: session.id)
+        XCTAssertEqual(try store.autoApproveCorrection(id: first.id, change: makeChange()), .insufficientEvidence)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .insufficientEvidence)
+        XCTAssertEqual(try store.correction(id: first.id)?.status, "pending")
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "pending")
+    }
+
+    func testAutoApprovalExcludesRejectedCorrectionFromEvidence() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store)
+        let rejected = try addEvidenceCorrection(store)
+        _ = try store.rejectCorrection(id: rejected.id)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .insufficientEvidence)
+        let third = try addEvidenceCorrection(store)
+        let result = try store.autoApproveCorrection(id: third.id, change: makeChange())
+        XCTAssertEqual(result, .approved(correctionID: third.id, revision: try store.currentRevision()))
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "pending")
+    }
+
+    func testAutoApprovalRequiresTargetReading() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store, reading: nil)
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "pending")
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+    }
+
+    func testAutoApprovalRejectsHomophoneOtherTerm() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store, canonical: "Envoy", reading: "えんぼい")
+        _ = try makeTarget(store, canonical: "Enby", reading: "えんぼい")
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+    }
+
+    func testAutoApprovalRejectsSourceMatchingOtherTermCanonical() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store, canonical: "Envoy", reading: "えんぼい")
+        _ = try makeTarget(store, canonical: "エンボイ", reading: nil)
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+    }
+
+    func testAutoApprovalRejectsSourceMatchingOtherTermVariant() throws {
+        let store = try makeStore()
+        let target = try makeTarget(store, canonical: "Envoy", reading: "えんぼい")
+        let other = try makeTarget(store, canonical: "Cargo", reading: "かーご")
+        _ = try store.addVariant(termID: other.id, text: "エンボイ", kind: .misrecognition)
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "pending")
+        let saved = try XCTUnwrap(store.term(id: target.id))
+        XCTAssertFalse(saved.variants.contains { $0.text == "エンボイ" })
+        XCTAssertFalse(try store.candidates(in: "エンボイ").contains { $0.replacement == "Envoy" })
+    }
+
+    func testAutoApprovalRejectsDisabledSameCandidate() throws {
+        let store = try makeStore()
+        let target = try makeTarget(store, canonical: "Envoy", reading: "えんぼい")
+        _ = try store.updateTerm(id: target.id, edit: .init(
+            canonical: "Envoy",
+            profile: "global",
+            reading: "えんぼい",
+            variants: [.init(text: "エンボイ", kind: .misrecognition, mode: .suggest, enabled: false)]
+        ))
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+    }
+
+    func testAutoApprovalRerunIsIdempotent() throws {
+        let store = try makeStore()
+        let target = try makeTarget(store)
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .approved(correctionID: second.id, revision: try store.currentRevision()))
+        let revision = try store.currentRevision()
+        let termBefore = try XCTUnwrap(store.term(id: target.id))
+        let variantBefore = try XCTUnwrap(termBefore.variants.first { $0.text == "エンボイ" && $0.kind == .misrecognition })
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .approved(correctionID: second.id, revision: revision))
+        XCTAssertEqual(try store.currentRevision(), revision)
+        let termAfter = try XCTUnwrap(store.term(id: target.id))
+        XCTAssertEqual(termAfter.confirmedCount, termBefore.confirmedCount)
+        XCTAssertEqual(termAfter.variants.first { $0.text == "エンボイ" && $0.kind == .misrecognition }?.confirmedCount, variantBefore.confirmedCount)
+    }
+
+    func testAutoApprovalRevertRemovesCandidate() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store)
+        _ = try addEvidenceCorrection(store)
+        let second = try addEvidenceCorrection(store)
+        _ = try store.autoApproveCorrection(id: second.id, change: makeChange())
+        XCTAssertEqual(try store.candidates(in: "エンボイ").count, 1)
+        _ = try store.revertCorrection(id: second.id)
+        XCTAssertTrue(try store.candidates(in: "エンボイ").isEmpty)
+        XCTAssertEqual(try store.correction(id: second.id)?.status, "reverted")
+        XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+    }
+
+    func testAutoApprovalRequiresKnownBundleID() throws {
+        let store = try makeStore()
+        _ = try makeTarget(store)
+        let nilSession = try makeSession(store, bundleID: nil)
+        let nilCorrection = try makeCorrection(store, sessionID: nilSession.id)
+        XCTAssertEqual(try store.autoApproveCorrection(id: nilCorrection.id, change: makeChange()), .manual)
+        let emptySession = try makeSession(store, bundleID: "")
+        let emptyCorrection = try makeCorrection(store, sessionID: emptySession.id)
+        XCTAssertEqual(try store.autoApproveCorrection(id: emptyCorrection.id, change: makeChange()), .manual)
+    }
+
+    func testAutoApprovalRequiresUniqueActiveGlobalTarget() throws {
+        do {
+            let store = try makeStore()
+            _ = try addEvidenceCorrection(store)
+            let second = try addEvidenceCorrection(store)
+            XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        }
+        do {
+            let store = try makeStore()
+            _ = try store.createTerm(.init(canonical: "Envoy", profile: "network", reading: "えんぼい"))
+            _ = try addEvidenceCorrection(store)
+            let second = try addEvidenceCorrection(store)
+            XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        }
+        do {
+            let store = try makeStore()
+            let target = try makeTarget(store)
+            _ = try store.disableTerm(id: target.id)
+            _ = try addEvidenceCorrection(store)
+            let second = try addEvidenceCorrection(store)
+            XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        }
+        do {
+            let store = try makeStore()
+            _ = try makeTarget(store, canonical: "Envoy", reading: "えんぼい")
+            _ = try makeTarget(store, canonical: "ENVOY", reading: "いんぼい")
+            _ = try addEvidenceCorrection(store)
+            let second = try addEvidenceCorrection(store)
+            XCTAssertEqual(try store.autoApproveCorrection(id: second.id, change: makeChange()), .manual)
+        }
+    }
+
     func testHistoryBrowserFiltersBeforePagingAndOnlyReturnsSavedTranscripts() throws {
         let store = try makeStore()
         let cutoff = Date(timeIntervalSince1970: 1_800_000_000)

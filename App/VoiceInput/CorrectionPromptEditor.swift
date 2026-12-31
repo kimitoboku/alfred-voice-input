@@ -11,6 +11,7 @@ struct CorrectionPromptEditor: View {
     private unowned let app: VoiceApp
     @State private var profiles: [String]
     @State private var drafts: [String: String]
+    @State private var learnedStyles: [String: String]
     @State private var selected = TranscriptRefinement.global
     @State private var newName = ""
     @State private var adding = false
@@ -21,6 +22,7 @@ struct CorrectionPromptEditor: View {
         self.app = app
         _profiles = State(initialValue: Self.loadProfiles(app: app))
         _drafts = State(initialValue: app.correctionPrompts)
+        _learnedStyles = State(initialValue: app.learnedStyleByProfile)
     }
 
     var body: some View {
@@ -53,6 +55,16 @@ struct CorrectionPromptEditor: View {
                  ? L10n.text("未割り当てのアプリに適用します。空欄の場合は初期プロンプトを使います。", "Applies to apps without an assigned profile. If empty, the default prompt is used.")
                  : L10n.text("空欄の場合は標準プロンプトを使います。", "If empty, the standard prompt is used."))
                 .font(.callout).foregroundStyle(.secondary)
+            if let style = learnedStyles[selected], !style.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("学習した文体の補足", "Learned Style Instruction")).font(.headline)
+                    Text(style).textSelection(.enabled)
+                    Button(L10n.text("文体の補足を削除", "Delete Style Instruction")) {
+                        learnedStyles.removeValue(forKey: selected)
+                        app.learnedStyleByProfile = learnedStyles
+                    }
+                }
+            }
             HStack {
                 Button(L10n.text("このプロファイルをアプリに割り当て…", "Assign This Profile to an App…")) { Task { await assignProfile() } }
                 if let assignment { Text(assignment).font(.callout).foregroundStyle(.secondary) }

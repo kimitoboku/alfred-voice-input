@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 import VoiceCore
+import VoiceCorrection
 import VoiceDictionary
 
 @available(macOS 26, *)
@@ -259,10 +260,58 @@ extension VoiceApp {
                                              variant: $0.before.trimmingCharacters(in: .whitespacesAndNewlines),
                                              kind: kind == .style ? .alias : .misrecognition, profile: profile)
         }
-        if kind == .rewrite || kind == .overcorrection || changes.isEmpty {
+        if kind == .rewrite {
+            if await showAlert(title: L10n.text("訂正を記録しました", "Correction Recorded"),
+                               detail: L10n.text("この訂正から文体の好みを抽出できます。", "You can extract a style preference from this correction."),
+                               buttons: [L10n.text("文体の好みを抽出…", "Extract Style Preference…"), L10n.text("閉じる", "Close")]) == 0 {
+                await extractStyle(before: original, after: field.string, profile: profile, bundleID: entry.bundleID)
+            }
+        } else if kind == .overcorrection || changes.isEmpty {
             _ = await showAlert(title: L10n.text("訂正を記録しました", "Correction Recorded"), detail: L10n.text("今回の差分から登録できる辞書候補はありません。", "There are no dictionary candidates to register from this change."))
+        } else if shouldAutoLearn(kind: kind, profile: profile, changes: changes) {
+            let change = changes[0]
+            switch try store.autoApproveCorrection(id: submission.id, change: change) {
+            case .approved:
+                finishApproval(submission.id, store: store)
+                _ = await showAlert(title: L10n.text("辞書に自動登録しました", "Added to Dictionary Automatically"),
+                                    detail: L10n.text("「\(change.variant)」→「\(change.canonical)」を辞書に登録しました。取り消すには「履歴を管理」→「最後に承認した訂正を取り消す…」を使います。", "Added “\(change.variant)” → “\(change.canonical)” to the dictionary. To undo, use Manage History → Revert Last Approved Correction…"))
+            case .insufficientEvidence:
+                try await approveWithHold(submission.id, changes: changes, store: store)
+            case .manual:
+                try await approve(submission.id, changes: changes, store: store)
+            }
         } else {
             try await approve(submission.id, changes: changes, store: store)
+        }
+    }
+
+    private func shouldAutoLearn(kind: DictionaryStore.CorrectionKind, profile: String,
+                                 changes: [DictionaryStore.CorrectionChange]) -> Bool {
+        guard autoLearnCorrections, kind == .asr, profile == "global", changes.count == 1 else { return false }
+        let change = changes[0]
+        return change.variant.count >= 2 && change.canonical.count >= 2
+            && EditValidator.isSafeVariant(change.variant) && EditValidator.isSafeVariant(change.canonical)
+    }
+
+    private func finishApproval(_ id: Int64, store: DictionaryStore) {
+        scheduleLexicon()
+        defaults.set(String(id), forKey: "lastCorrection")
+        refreshMenu()
+    }
+
+    private func approveWithHold(_ id: Int64, changes: [DictionaryStore.CorrectionChange], store: DictionaryStore) async throws {
+        guard (1...16).contains(changes.count) else { throw invalid(L10n.text("候補数が範囲外です。", "The number of candidates is out of range.")) }
+        let summary = changes.map { "\($0.variant) → \($0.canonical) (\($0.profile))" }.joined(separator: "\n")
+        let choice = await showAlert(title: L10n.text("辞書に登録しますか", "Add to Dictionary?"), detail: summary,
+                                     buttons: [L10n.text("承認", "Approve"), L10n.text("保留", "Hold"), L10n.text("見送る", "Skip")])
+        switch choice {
+        case 0:
+            _ = try store.confirmCorrection(id: id, changes: changes)
+            finishApproval(id, store: store)
+        case 1:
+            return
+        default:
+            _ = try store.rejectCorrection(id: id)
         }
     }
 
@@ -274,9 +323,41 @@ extension VoiceApp {
             return
         }
         _ = try store.confirmCorrection(id: id, changes: changes)
-        scheduleLexicon()
-        defaults.set(String(id), forKey: "lastCorrection")
-        refreshMenu()
+        finishApproval(id, store: store)
+    }
+
+    private func extractStyle(before: String, after: String, profile: String, bundleID: String?) async {
+        let limitedBefore = Self.utf8Prefix(before, limit: 1_200)
+        let limitedAfter = Self.utf8Prefix(after, limit: 1_200)
+        let allowed = !memoryPressure && allows("foundationModels", for: bundleID)
+        guard let extracted = await corrector.extractStyle(before: limitedBefore, after: limitedAfter,
+                                                            allowed: allowed, localeIdentifier: recognitionLocale) else {
+            _ = await showAlert(title: L10n.text("文体の好みを抽出できませんでした", "Could Not Extract Style Preference"),
+                                detail: L10n.text("モデルが利用できないか、有効な抽出結果が得られませんでした。", "The model is unavailable or did not return a usable style preference."))
+            return
+        }
+        var detail = L10n.text("対象プロファイル: \(profile)\n\n抽出した文体の補足:\n\(extracted)", "Target profile: \(profile)\n\nExtracted style instruction:\n\(extracted)")
+        if let existing = learnedStyleByProfile[profile], !existing.isEmpty {
+            detail += L10n.text("\n\n現在の保存済み補足（採用すると置き換えます）:\n\(existing)", "\n\nCurrent saved instruction (adopting replaces it):\n\(existing)")
+        }
+        guard await showAlert(title: L10n.text("文体の補足を採用しますか", "Adopt Style Instruction?"),
+                              detail: detail, buttons: [L10n.text("採用", "Adopt"), L10n.text("キャンセル", "Cancel")]) == 0 else { return }
+        var styles = learnedStyleByProfile
+        styles[profile] = extracted
+        learnedStyleByProfile = styles
+    }
+
+    private static func utf8Prefix(_ text: String, limit: Int) -> String {
+        guard text.utf8.count > limit else { return text }
+        var result = ""
+        var bytes = 0
+        for character in text {
+            let count = String(character).utf8.count
+            if bytes + count > limit { break }
+            result.append(character)
+            bytes += count
+        }
+        return result
     }
 
     private func revert(_ id: Int64, store: DictionaryStore) async throws {

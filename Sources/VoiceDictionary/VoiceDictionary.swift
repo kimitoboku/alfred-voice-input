@@ -252,6 +252,12 @@ public final class DictionaryStore: @unchecked Sendable {
         }
     }
 
+    public enum CorrectionAutoApproval: Equatable, Sendable {
+        case approved(correctionID: Int64, revision: Int)
+        case insufficientEvidence
+        case manual
+    }
+
     public struct CorrectionProposal: Codable, Equatable, Sendable {
         public let before: String
         public let after: String
@@ -955,58 +961,167 @@ public final class DictionaryStore: @unchecked Sendable {
     public func confirmCorrection(id: Int64, changes: [CorrectionChange]) throws -> Int {
         try withLock {
             try transaction {
-                guard let correction = try correctionRecordUnlocked(id: id) else { throw DictionaryError.notFound("correction \(id)") }
-                guard correction.status == "pending" else { throw DictionaryError.invalidArgument("correction is already \(correction.status)") }
-                guard (1...16).contains(changes.count),
-                      changes.allSatisfy({ change in
-                          change.mode == .suggest && correction.proposals.contains {
-                              $0.before == change.variant && $0.after == change.canonical
-                          }
-                      }) else {
-                    throw DictionaryError.invalidArgument(L10n.text("承認できる訂正候補がありません", "No correction candidates can be approved"))
-                }
-                var seen: Set<Int64> = []
-                for change in changes {
-                    try validateText(change.canonical, field: "canonical")
-                    try validateText(change.variant, field: "variant")
-                    let profile = try ensureProfileUnlocked(name: change.profile, enabled: true)
-                    let termID = try learningTermID(change.canonical, profileID: profile.id, correctionID: id)
-                    let find = try prepare("SELECT id, enabled, confirmed_count FROM variants WHERE term_id = ? AND variant = ? AND kind = ?")
-                    try bind([.int(termID), .text(change.variant), .text(change.kind.rawValue)], to: find)
-                    let variantID: Int64
-                    let previousEnabled: Bool
-                    let previousCount: Int
-                    if try step(find) {
-                        variantID = sqlite3_column_int64(find, 0)
-                        previousEnabled = sqlite3_column_int64(find, 1) != 0
-                        previousCount = Int(sqlite3_column_int64(find, 2))
-                    } else {
-                        let insert = try prepare("INSERT INTO variants(term_id, variant, kind, mode, enabled, source_correction_id) VALUES(?, ?, ?, 'suggest', 0, ?)")
-                        try bind([.int(termID), .text(change.variant), .text(change.kind.rawValue), .int(id)], to: insert)
-                        try stepDone(insert)
-                        variantID = sqlite3_last_insert_rowid(database)
-                        previousEnabled = false
-                        previousCount = 0
-                    }
-                    guard seen.insert(variantID).inserted else { continue }
-                    try recordCorrectionVariantUnlocked(correctionID: id, variantID: variantID, previousEnabled: previousEnabled, previousCount: previousCount)
-                    let variant = try prepare("UPDATE variants SET enabled = 1, confirmed_count = confirmed_count + 1 WHERE id = ?")
-                    try bind([.int(variantID)], to: variant)
-                    try stepDone(variant)
-                    let term = try prepare("""
-                        UPDATE terms SET confirmed_count = confirmed_count + 1, last_confirmed_at = ?,
-                            enabled = CASE WHEN source_correction_id IS NULL THEN enabled ELSE 1 END
-                        WHERE id = ?
-                        """)
-                    try bind([.text(dateString(Date())), .int(termID)], to: term)
-                    try stepDone(term)
-                }
-                let status = try prepare("UPDATE corrections SET status = 'confirmed' WHERE id = ?")
-                try bind([.int(id)], to: status)
-                try stepDone(status)
-                return try appendRevisionUnlocked(reason: ["action": "correction.confirm", "correction_id": id])
+                try confirmCorrectionUnlocked(id: id, changes: changes)
             }
         }
+    }
+
+    public func autoApproveCorrection(id: Int64, change: CorrectionChange) throws -> CorrectionAutoApproval {
+        try withLock {
+            try transaction {
+                guard let correction = try correctionRecordUnlocked(id: id) else { throw DictionaryError.notFound("correction \(id)") }
+                if correction.status == "confirmed" {
+                    return .approved(correctionID: id, revision: try currentRevisionUnlocked())
+                }
+                if correction.status == "reverted" || correction.status == "rejected" {
+                    return .manual
+                }
+                guard correction.status == "pending" else { return .manual }
+                guard change.mode == .suggest,
+                      correction.proposals.contains(where: { $0.before == change.variant && $0.after == change.canonical }) else {
+                    throw DictionaryError.invalidArgument(L10n.text("承認できる訂正候補がありません", "No correction candidates can be approved"))
+                }
+                guard let sessionID = correction.sessionID,
+                      let session = try sessionUnlocked(id: sessionID),
+                      let bundleID = session.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !bundleID.isEmpty else {
+                    return .manual
+                }
+                let normalizedVariant = normalize(change.variant)
+                let normalizedCanonical = normalize(change.canonical)
+                guard try hasAutoApprovalEvidenceUnlocked(
+                    correctionID: id,
+                    sessionID: sessionID,
+                    bundleID: bundleID,
+                    normalizedVariant: normalizedVariant,
+                    normalizedCanonical: normalizedCanonical
+                ) else {
+                    return .insufficientEvidence
+                }
+                let targetIDs = try scalarInt64s(
+                    "SELECT t.id FROM terms t JOIN profiles p ON p.id = t.profile_id WHERE t.lookup_key = ? AND p.name = 'global' AND t.enabled = 1 AND p.enabled = 1",
+                    bindings: [.text(normalizedCanonical)]
+                )
+                guard targetIDs.count == 1 else { return .manual }
+                guard let target = try termUnlocked(id: targetIDs[0]) else { return .manual }
+                let targetReadings = registeredReadings(for: target)
+                guard !targetReadings.isEmpty else { return .manual }
+                let activeTerms = try allTermsUnlocked(profile: nil)
+                for other in activeTerms where other.id != target.id {
+                    if !targetReadings.isDisjoint(with: registeredReadings(for: other)) {
+                        return .manual
+                    }
+                }
+                for other in activeTerms where other.id != target.id {
+                    if normalize(other.canonical) == normalizedVariant { return .manual }
+                    if other.variants.contains(where: { $0.enabled && normalize($0.text) == normalizedVariant }) {
+                        return .manual
+                    }
+                }
+                if target.variants.contains(where: { !$0.enabled && normalize($0.text) == normalizedVariant }) {
+                    return .manual
+                }
+                var confirmedChange = change
+                confirmedChange.kind = .misrecognition
+                confirmedChange.mode = .suggest
+                confirmedChange.profile = "global"
+                let revision = try confirmCorrectionUnlocked(id: id, changes: [confirmedChange])
+                return .approved(correctionID: id, revision: revision)
+            }
+        }
+    }
+
+    private func confirmCorrectionUnlocked(id: Int64, changes: [CorrectionChange]) throws -> Int {
+        guard let correction = try correctionRecordUnlocked(id: id) else { throw DictionaryError.notFound("correction \(id)") }
+        guard correction.status == "pending" else { throw DictionaryError.invalidArgument("correction is already \(correction.status)") }
+        guard (1...16).contains(changes.count),
+              changes.allSatisfy({ change in
+                  change.mode == .suggest && correction.proposals.contains {
+                      $0.before == change.variant && $0.after == change.canonical
+                  }
+              }) else {
+            throw DictionaryError.invalidArgument(L10n.text("承認できる訂正候補がありません", "No correction candidates can be approved"))
+        }
+        var seen: Set<Int64> = []
+        for change in changes {
+            try validateText(change.canonical, field: "canonical")
+            try validateText(change.variant, field: "variant")
+            let profile = try ensureProfileUnlocked(name: change.profile, enabled: true)
+            let termID = try learningTermID(change.canonical, profileID: profile.id, correctionID: id)
+            let find = try prepare("SELECT id, enabled, confirmed_count FROM variants WHERE term_id = ? AND variant = ? AND kind = ?")
+            try bind([.int(termID), .text(change.variant), .text(change.kind.rawValue)], to: find)
+            let variantID: Int64
+            let previousEnabled: Bool
+            let previousCount: Int
+            if try step(find) {
+                variantID = sqlite3_column_int64(find, 0)
+                previousEnabled = sqlite3_column_int64(find, 1) != 0
+                previousCount = Int(sqlite3_column_int64(find, 2))
+            } else {
+                let insert = try prepare("INSERT INTO variants(term_id, variant, kind, mode, enabled, source_correction_id) VALUES(?, ?, ?, 'suggest', 0, ?)")
+                try bind([.int(termID), .text(change.variant), .text(change.kind.rawValue), .int(id)], to: insert)
+                try stepDone(insert)
+                variantID = sqlite3_last_insert_rowid(database)
+                previousEnabled = false
+                previousCount = 0
+            }
+            guard seen.insert(variantID).inserted else { continue }
+            try recordCorrectionVariantUnlocked(correctionID: id, variantID: variantID, previousEnabled: previousEnabled, previousCount: previousCount)
+            let variant = try prepare("UPDATE variants SET enabled = 1, confirmed_count = confirmed_count + 1 WHERE id = ?")
+            try bind([.int(variantID)], to: variant)
+            try stepDone(variant)
+            let term = try prepare("""
+                UPDATE terms SET confirmed_count = confirmed_count + 1, last_confirmed_at = ?,
+                    enabled = CASE WHEN source_correction_id IS NULL THEN enabled ELSE 1 END
+                WHERE id = ?
+                """)
+            try bind([.text(dateString(Date())), .int(termID)], to: term)
+            try stepDone(term)
+        }
+        let status = try prepare("UPDATE corrections SET status = 'confirmed' WHERE id = ?")
+        try bind([.int(id)], to: status)
+        try stepDone(status)
+        return try appendRevisionUnlocked(reason: ["action": "correction.confirm", "correction_id": id])
+    }
+
+    private func hasAutoApprovalEvidenceUnlocked(
+        correctionID: Int64,
+        sessionID: String,
+        bundleID: String,
+        normalizedVariant: String,
+        normalizedCanonical: String
+    ) throws -> Bool {
+        let statement = try prepare("""
+            SELECT c.id FROM corrections c JOIN sessions s ON s.id = c.session_id
+            WHERE s.bundle_id = ? AND c.id != ? AND c.kind = 'asr'
+              AND c.status IN ('pending', 'confirmed') AND c.session_id != ?
+            ORDER BY c.id
+            """)
+        try bind([.text(bundleID), .int(correctionID), .text(sessionID)], to: statement)
+        var ids: [Int64] = []
+        while try step(statement) { ids.append(sqlite3_column_int64(statement, 0)) }
+        for candidateID in ids {
+            guard let candidate = try correctionRecordUnlocked(id: candidateID) else { continue }
+            if candidate.proposals.contains(where: {
+                normalize($0.before) == normalizedVariant && normalize($0.after) == normalizedCanonical
+            }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func registeredReadings(for term: Term) -> Set<String> {
+        var readings: Set<String> = []
+        if let reading = term.reading {
+            let normalized = normalize(reading)
+            if !normalized.isEmpty { readings.insert(normalized) }
+        }
+        for variant in term.variants where variant.enabled && variant.kind == .reading {
+            let normalized = normalize(variant.text)
+            if !normalized.isEmpty { readings.insert(normalized) }
+        }
+        return readings
     }
 
     @discardableResult
@@ -1518,6 +1633,14 @@ public final class DictionaryStore: @unchecked Sendable {
         try bind(bindings, to: statement)
         guard try step(statement) else { return nil }
         return sqlite3_column_int64(statement, 0)
+    }
+
+    private func scalarInt64s(_ sql: String, bindings: [Binding]) throws -> [Int64] {
+        let statement = try prepare(sql)
+        try bind(bindings, to: statement)
+        var result: [Int64] = []
+        while try step(statement) { result.append(sqlite3_column_int64(statement, 0)) }
+        return result
     }
 
     private func text(_ statement: OpaquePointer, _ index: Int32) -> String {

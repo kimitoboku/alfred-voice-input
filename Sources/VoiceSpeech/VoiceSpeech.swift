@@ -52,6 +52,81 @@ public struct SpeechBackendAvailability: Codable, Sendable, Equatable {
     }
 }
 
+public enum RecordingDuration {
+    public static let presets = [30, 60, 120, 180, 300]
+    public static let defaultSeconds = 60
+
+    public static func resolvedSeconds(_ stored: Int?) -> Int {
+        guard let stored, stored > 0, presets.contains(stored) else {
+            return defaultSeconds
+        }
+        return stored
+    }
+}
+
+public struct LocaleGroup: Equatable, Sendable {
+    public let key: String
+    public let identifiers: [String]
+
+    public init(key: String, identifiers: [String]) {
+        self.key = key
+        self.identifiers = identifiers
+    }
+}
+
+public enum LocaleGrouping {
+    public static func group(_ identifiers: [String]) -> [LocaleGroup] {
+        var grouped: [String: [String]] = [:]
+        var seen: Set<String> = []
+        for identifier in identifiers {
+            guard seen.insert(identifier).inserted else { continue }
+            let language = Locale(identifier: identifier).language.languageCode?.identifier
+            let key = (language?.isEmpty == false) ? language! : identifier
+            grouped[key, default: []].append(identifier)
+        }
+        let keys = grouped.keys.sorted { lhs, rhs in
+            let lhsName = languageLabel(for: lhs)
+            let rhsName = languageLabel(for: rhs)
+            if lhsName != rhsName { return lhsName < rhsName }
+            return lhs < rhs
+        }
+        return keys.map { key in
+            let ids = grouped[key, default: []].sorted { lhs, rhs in
+                let lhsLabel = regionLabel(for: lhs, allIdentifiers: grouped[key, default: []])
+                let rhsLabel = regionLabel(for: rhs, allIdentifiers: grouped[key, default: []])
+                if lhsLabel != rhsLabel { return lhsLabel < rhsLabel }
+                return lhs < rhs
+            }
+            return LocaleGroup(key: key, identifiers: ids)
+        }
+    }
+
+    public static func languageLabel(for key: String) -> String {
+        Locale.current.localizedString(forLanguageCode: key) ?? key
+    }
+
+    public static func regionLabel(for identifier: String, allIdentifiers: [String] = []) -> String {
+        let base = baseRegionLabel(for: identifier)
+        let collides = allIdentifiers.contains { other in
+            other != identifier && baseRegionLabel(for: other) == base
+        }
+        return collides ? "\(base) (\(identifier))" : base
+    }
+
+    private static func baseRegionLabel(for identifier: String) -> String {
+        let language = Locale(identifier: identifier).language
+        let region = language.region?.identifier
+        let script = language.script?.identifier
+        let regionName = region.flatMap { Locale.current.localizedString(forRegionCode: $0) }
+        let scriptName = script.map { Locale.current.localizedString(forScriptCode: $0) ?? $0 }
+        var parts: [String] = []
+        if let regionName, !regionName.isEmpty { parts.append(regionName) }
+        if let scriptName, !scriptName.isEmpty { parts.append(scriptName) }
+        guard !parts.isEmpty else { return identifier }
+        return parts.joined(separator: " ")
+    }
+}
+
 public struct SpeechSessionConfiguration: Sendable, Equatable {
     public static let defaultLocaleIdentifier = "ja-JP"
 
@@ -64,7 +139,7 @@ public struct SpeechSessionConfiguration: Sendable, Equatable {
         backend: SpeechBackend = SpeechBackend.defaultBackend,
         localeIdentifier: String = Self.defaultLocaleIdentifier,
         contextualStrings: [String] = [],
-        maximumDuration: TimeInterval = 60
+        maximumDuration: TimeInterval = TimeInterval(RecordingDuration.defaultSeconds)
     ) {
         self.backend = backend
         self.localeIdentifier = localeIdentifier
