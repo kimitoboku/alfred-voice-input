@@ -102,7 +102,9 @@ extension VoiceApp {
                 _ = try stop(active)
                 active.deliverOnReady = true
             } else {
-                _ = try start(bundleID: nil, profile: nil)
+                let selection = try? SelectionSnapshot.capture(expectedBundle: nil, allowNonText: false)
+                _ = try start(bundleID: nil, profile: nil, mode: selection == nil ? .dictation : .edit,
+                              capturedSelection: selection)
             }
         } catch let error as RPCError {
             lastFailure = error

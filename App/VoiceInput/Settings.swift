@@ -163,6 +163,14 @@ extension VoiceApp {
     func requestAccessibility() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+              NSWorkspace.shared.open(url) else {
+            Task {
+                _ = await showAlert(title: L10n.text("アクセシビリティの設定を開けませんでした", "Couldn't Open Accessibility Settings"),
+                                    detail: L10n.text("システム設定の「プライバシーとセキュリティ」→「アクセシビリティ」を開いてください。", "Open Privacy & Security → Accessibility in System Settings."))
+            }
+            return
+        }
     }
 
     func prepareModel(_ choice: SpeechBackend, localeIdentifier: String) async {
@@ -273,6 +281,10 @@ private struct SettingsView: View {
                     permissionRow(L10n.text("アクセシビリティ", "Accessibility"), allowed: accessibilityAllowed, action: app.requestAccessibility)
                     Text(L10n.text("アプリ独自の録音ショートカット、直接入力、選択テキストの編集や質問を使う場合に必要です。", "Required to use the app's own recording shortcuts, direct insertion, or selection editing and questions."))
                         .font(.callout).foregroundStyle(.secondary)
+                    if !accessibilityAllowed {
+                        Text(L10n.text("システム設定の「プライバシーとセキュリティ」→「アクセシビリティ」で AlfredVoiceInput をオンにしてください。一覧にない場合は /Applications/AlfredVoiceInput.app を追加してください。", "Turn on AlfredVoiceInput in System Settings under Privacy & Security → Accessibility. If it is not listed, add /Applications/AlfredVoiceInput.app."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section(L10n.text("一般", "General")) {
@@ -281,6 +293,8 @@ private struct SettingsView: View {
                             Text(shortcut.title).tag(shortcut)
                         }
                     }
+                    Text(L10n.text("テキストを選択しているときは選択編集、選択していないときは通常の音声入力として動作します。", "When text is selected, the shortcut edits the selection; otherwise it starts normal dictation."))
+                        .font(.callout).foregroundStyle(.secondary)
                     LabeledContent(L10n.text("ログイン時に起動", "Launch at Login")) {
                         HStack(spacing: 10) {
                             Text(loginStatusTitle).foregroundStyle(.secondary)

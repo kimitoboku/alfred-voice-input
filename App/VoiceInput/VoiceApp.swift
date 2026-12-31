@@ -388,9 +388,11 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
         guard session.state == .ready, let transcript = session.transcript else { throw notFound() }
         if automatic, session.delivered { throw alreadyDelivered() }
         if session.mode != .dictation {
-            let wroteSelection = session.mode == .edit && automatic && autoPaste
-                && allows("paste", for: session.bundleID) && !session.focusChanged
-                && session.selection?.writeIfSafe(transcript) == true
+            var wroteSelection = false
+            if session.mode == .edit, automatic, autoPaste, allows("paste", for: session.bundleID),
+               !session.focusChanged, let selection = session.selection {
+                wroteSelection = try selection.pasteIfSafe(transcript)
+            }
             if !wroteSelection { try InputTarget.copy(transcript) }
             let note: String
             if wroteSelection {
@@ -444,7 +446,7 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
     }
 
     func start(bundleID: String?, profile: String?, useAlfred: Bool = false,
-               mode: RecordingMode = .dictation) throws -> JSON {
+               mode: RecordingMode = .dictation, capturedSelection: SelectionSnapshot? = nil) throws -> JSON {
         guard active == nil, !setupInProgress else { throw busy() }
         if microphonePermissionTask != nil || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             let returnWindow = NSApp.isActive && settingsWindow?.isKeyWindow == true ? settingsWindow : nil
@@ -454,8 +456,8 @@ final class VoiceApp: NSObject, NSApplicationDelegate {
                 : L10n.text("設定画面の「権限」でマイクの許可を確認してください。", "Check microphone permission under Permissions in Settings.")
             return .object(["action": .string("permission_required"), "state": .string("idle"), "message": .string(message)])
         }
-        var selection: SelectionSnapshot?
-        if mode != .dictation {
+        var selection = capturedSelection
+        if mode != .dictation, selection == nil {
             do {
                 selection = try SelectionSnapshot.capture(expectedBundle: bundleID, allowNonText: mode == .ask)
             } catch let error as RPCError {

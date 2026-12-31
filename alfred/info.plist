@@ -15,7 +15,7 @@
 	<key>name</key>
 	<string>Voice Input</string>
 	<key>readme</key>
-	<string>AlfredVoiceInput.app をインストールし、録音用の Hotkey を設定してください。Alfred の「vs」でアプリの設定を開き、認識言語を選んでモデルを準備できます。詳しい手順は同梱の README.md、ライセンスは LICENSE を参照してください。</string>
+	<string>AlfredVoiceInput.app をインストールして使います。初期のホットキーは録音 ⌥double（Option 2回押し）、キャンセル ⇧⌘.、選択テキスト編集 ⇧⌘E、選択テキストへの質問 ⇧⌘A、直前の認識結果の訂正 ⇧⌘D です。Alfred Preferences で変更できます。詳しい手順は同梱の README.md、ライセンスは LICENSE を参照してください。</string>
 	<key>version</key>
 	<string>0.1.1</string>
 	<key>webaddress</key>
@@ -36,11 +36,11 @@
 				<key>argument</key>
 				<integer>0</integer>
 				<key>hotkey</key>
-				<integer>49</integer>
+				<integer>-1</integer>
 				<key>hotmod</key>
-				<integer>1179648</integer>
+				<integer>524288</integer>
 				<key>hotstring</key>
-				<string>⇧⌘Space</string>
+				<string>double</string>
 				<key>leftcursor</key>
 				<false/>
 				<key>modsmode</key>
@@ -449,11 +449,11 @@
 				<key>argument</key>
 				<integer>0</integer>
 				<key>hotkey</key>
-				<integer>0</integer>
+				<integer>47</integer>
 				<key>hotmod</key>
-				<integer>0</integer>
+				<integer>1179648</integer>
 				<key>hotstring</key>
-				<string></string>
+				<string>⇧⌘.</string>
 				<key>leftcursor</key>
 				<false/>
 				<key>modsmode</key>
@@ -625,11 +625,11 @@
 				<key>argument</key>
 				<integer>0</integer>
 				<key>hotkey</key>
-				<integer>0</integer>
+				<integer>14</integer>
 				<key>hotmod</key>
-				<integer>0</integer>
+				<integer>1179648</integer>
 				<key>hotstring</key>
-				<string></string>
+				<string>⇧⌘E</string>
 				<key>leftcursor</key>
 				<false/>
 				<key>modsmode</key>
@@ -681,9 +681,9 @@
 				<key>hotkey</key>
 				<integer>0</integer>
 				<key>hotmod</key>
-				<integer>0</integer>
+				<integer>1179648</integer>
 				<key>hotstring</key>
-				<string></string>
+				<string>⇧⌘A</string>
 				<key>leftcursor</key>
 				<false/>
 				<key>modsmode</key>

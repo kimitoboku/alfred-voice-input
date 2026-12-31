@@ -20,7 +20,7 @@ make workflow
 open dist/Voice-Input.alfredworkflow
 ```
 
-1. `make install` installs the app to `/Applications/AlfredVoiceInput.app`. Import the Workflow into Alfred, then assign a recording hotkey in Alfred Preferences. The suggested shortcut is `⌘⇧Space`. See [Alfred's hotkey guide](https://www.alfredapp.com/help/workflows/triggers/hotkey/).
+1. `make install` installs the app to `/Applications/AlfredVoiceInput.app`. Import the Workflow into Alfred. The Workflow includes default hotkeys: recording double-tap `⌥` (Option), cancel `⇧⌘.`, edit selection `⇧⌘E`, ask selection `⇧⌘A`, and correction `⇧⌘D`. You can change them in Alfred Preferences under Workflow → Hotkey. See [Alfred's hotkey guide](https://www.alfredapp.com/help/workflows/triggers/hotkey/).
 2. Run `vs` in Alfred to open Settings. Under **Speech Recognition** (音声認識), choose a **Recognition Language** (認識言語) and a supported engine. Settings shows the model status for each engine for the selected language. If the model is not installed, select **Prepare…** (準備…) to download it, then save your settings.
 3. macOS asks for microphone access on the first recording attempt. After allowing access, return to the input field and start recording again. You can also grant access in advance under **Permissions** in Settings.
 
@@ -30,7 +30,7 @@ To open the app without Alfred, launch it and select **Settings…** from the mi
 
 ## Recording and input
 
-Place the cursor in an input field and press the recording hotkey. Press it again to stop and finalize the transcription. A recording can last up to 60 seconds by default; choose 30, 60, 120, 180, or 300 seconds under **Speech Recognition → Maximum Recording Length**. The setting applies to the next recording.
+Place the cursor in an input field and press the recording hotkey. Press it again to stop and finalize the transcription. If text is selected when using the app's own recording shortcut, the same shortcut edits the selection instead of starting dictation. A recording can last up to 60 seconds by default; choose 30, 60, 120, 180, or 300 seconds under **Speech Recognition → Maximum Recording Length**. The setting applies to the next recording.
 
 If a recording stops automatically at the time limit, pressing the recording hotkey again starts a new recording instead of retrieving the stopped result. Retrieve it with **Copy Last Result** in the menu bar, `voice` in Alfred, or `voice-cli record deliver --id <session id>`.
 

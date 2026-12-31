@@ -8,6 +8,7 @@ On an Apple Silicon Mac with Xcode 26.2 or later, run these commands from the re
 | `make app` | Build `dist/AlfredVoiceInput.app`. |
 | `make workflow` | Build `dist/Voice-Input.alfredworkflow`. |
 | `make install` | Build and copy the app to `/Applications/AlfredVoiceInput.app`. Repeating the command updates the app. |
+| `make reinstall` | Build, quit the running app, reset Accessibility permission, reinstall, and relaunch (for ad-hoc signed development builds). |
 | `make test` | Run the Swift tests. |
 
 Open `dist/Voice-Input.alfredworkflow` to import it into Alfred. See the [project README](../README.md) for initial setup.

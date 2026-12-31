@@ -8,9 +8,11 @@ Install `AlfredVoiceInput.app` in `/Applications` or `~/Applications`, then open
 
 | Alfred | Action |
 | --- | --- |
-| Recording hotkey (suggested `⌘⇧Space`) | Start recording. Press again to stop and insert the result. |
-| Cancel hotkey (optional) | Cancel recording or recognition in progress. |
-| Correction hotkey (suggested `⌘⇧D`) | Correct the most recent saved transcription. |
+| Recording hotkey (default double-tap `⌥`) | Start recording. Press again to stop and insert the result. |
+| Cancel hotkey (default `⇧⌘.`) | Cancel recording or recognition in progress. |
+| Edit selection hotkey (default `⇧⌘E`) | Speak an instruction to edit the selected text. Replaces the selection when it still matches; otherwise copies to the clipboard. |
+| Ask selection hotkey (default `⇧⌘A`) | Speak a question about the selected text. Copies the answer to the clipboard. |
+| Correction hotkey (default `⇧⌘D`) | Correct the most recent saved transcription. |
 | `voice` | Check recording status, start, stop, cancel, or copy a result. |
 | `vd` | Search the dictionary. Return edits an entry and Option+Return confirms disabling it. |
 | `va` or `va <word>` | Register a word. |

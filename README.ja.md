@@ -20,7 +20,7 @@ make workflow
 open dist/Voice-Input.alfredworkflow
 ```
 
-1. `make install` は `/Applications/AlfredVoiceInput.app` にアプリをインストールします。Alfred に Workflow をインポートしたら、Alfred Preferences で録音用の Hotkey にキーを割り当てます。推奨は `⌘⇧Space` です。[Alfred のホットキー設定](https://www.alfredapp.com/help/workflows/triggers/hotkey/)
+1. `make install` は `/Applications/AlfredVoiceInput.app` にアプリをインストールします。Alfred に Workflow をインポートします。Workflow には既定のホットキーとして録音 `⌥` の2回押し（Option double tap）、キャンセル `⇧⌘.`、選択編集 `⇧⌘E`、選択質問 `⇧⌘A`、訂正 `⇧⌘D` が入っています。Alfred Preferences の Workflow → Hotkey から変更できます。[Alfred のホットキー設定](https://www.alfredapp.com/help/workflows/triggers/hotkey/)
 2. Alfred で `vs` を実行し、「音声認識」の「認識言語」と認識エンジンを選びます。選択した言語について各エンジンのモデルの状態が表示されます。「未準備」の場合は「準備…」を押してモデルをダウンロードし、設定を保存します。
 3. 最初の録音操作で macOS がマイクの許可を求めます。許可したら入力先に戻り、もう一度録音を開始します。事前に許可する場合は設定画面の「権限」を使います。
 
@@ -30,7 +30,7 @@ Alfred を使わずに起動する場合は、アプリを開き、メニュー�
 
 ## 録音と入力
 
-入力欄にカーソルを置いて録音ホットキーを押します。もう一度押すと録音を止め、文字起こしを確定します。録音は既定で最長60秒です。「音声認識」の「録音の最長」で30・60・120・180・300秒から選べます。変更は次の録音から反映されます。
+入力欄にカーソルを置いて録音ホットキーを押します。もう一度押すと録音を止め、文字起こしを確定します。アプリ独自の録音ショートカットでは、テキストを選択しているときは選択編集、選択していないときは通常の音声入力として動作します。録音は既定で最長60秒です。「音声認識」の「録音の最長」で30・60・120・180・300秒から選べます。変更は次の録音から反映されます。
 
 録音の上限で自動停止したあとに録音ホットキーを押すと、回収ではなく次の録音が始まります。停止した結果は、メニューバーの「最後の結果をコピー」、Alfred の `voice`、または `voice-cli record deliver --id <セッション ID>` で取得できます。
 

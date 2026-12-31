@@ -10,6 +10,7 @@ Apple Silicon Mac の Xcode 26.2 以降で、リポジトリのルートから�
 | `make app` | `dist/AlfredVoiceInput.app` を生成 |
 | `make workflow` | `dist/Voice-Input.alfredworkflow` を生成 |
 | `make install` | アプリをビルドして `/Applications/AlfredVoiceInput.app` にコピー。再実行で更新 |
+| `make reinstall` | ビルド、実行中アプリの終了、アクセシビリティ許可のリセット、インストール、再起動をまとめて実行（ad-hoc 署名の開発用） |
 | `make test` | Swift のテストを実行 |
 
 Workflow は `dist/Voice-Input.alfredworkflow` を開いて Alfred にインポートします。初回設定は [プロジェクトの README](../README.ja.md) を参照してください。

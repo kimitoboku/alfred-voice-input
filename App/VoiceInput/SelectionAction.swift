@@ -11,14 +11,19 @@ final class SelectionSnapshot {
     let element: AXUIElement
     let range: CFRange?
     let selectedText: String
+    private let originalValue: String?
 
-    private init(bundleID: String, pid: pid_t, element: AXUIElement, range: CFRange?, selectedText: String) {
+    private init(bundleID: String, pid: pid_t, element: AXUIElement, range: CFRange?,
+                 selectedText: String, originalValue: String?) {
         self.bundleID = bundleID
         self.pid = pid
         self.element = element
         self.range = range
         self.selectedText = selectedText
+        self.originalValue = originalValue
     }
+
+
 
     static func capture(expectedBundle: String?, allowNonText: Bool) throws -> SelectionSnapshot {
         guard AXIsProcessTrusted() else {
@@ -92,12 +97,13 @@ final class SelectionSnapshot {
                 rangeValue = parsed
             }
         }
-        return SelectionSnapshot(bundleID: bundle, pid: pid, element: element, range: rangeValue, selectedText: selected)
+        let originalValue = attribute(kAXValueAttribute, of: element) as? String
+        return SelectionSnapshot(bundleID: bundle, pid: pid, element: element, range: rangeValue,
+                                 selectedText: selected, originalValue: originalValue)
     }
 
-    /// Writes only when the original element, selection range, and text still match.
-    func writeIfSafe(_ text: String) -> Bool {
-        guard let range, !IsSecureEventInputEnabled() else { return false }
+    private func stillMatches() -> Bool {
+        guard !IsSecureEventInputEnabled() else { return false }
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier == pid, app.bundleIdentifier == bundleID else { return false }
         guard let focusedValue = Self.attribute(kAXFocusedUIElementAttribute, of: AXUIElementCreateApplication(pid)),
@@ -105,13 +111,51 @@ final class SelectionSnapshot {
         let current = unsafeDowncast(focusedValue, to: AXUIElement.self)
         guard CFEqual(element, current),
               let currentText = Self.attribute(kAXSelectedTextAttribute, of: element) as? String,
-              currentText == selectedText,
-              let currentRangeValue = Self.attribute(kAXSelectedTextRangeAttribute, of: element),
+              currentText == selectedText else { return false }
+        guard let range else { return true }
+        guard let currentRangeValue = Self.attribute(kAXSelectedTextRangeAttribute, of: element),
               CFGetTypeID(currentRangeValue) == AXValueGetTypeID() else { return false }
         var currentRange = CFRange()
         guard AXValueGetValue(unsafeDowncast(currentRangeValue, to: AXValue.self), .cfRange, &currentRange),
               currentRange.location == range.location, currentRange.length == range.length else { return false }
-        return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+        return true
+    }
+
+    /// Writes only when the original element, selection range, and text still match.
+    func writeIfSafe(_ text: String) -> Bool {
+        guard stillMatches() else { return false }
+        let result = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+        guard result == .success else { return false }
+        // Some apps report success while clearing the selection instead of inserting.
+        if let originalValue, !originalValue.isEmpty, !text.isEmpty,
+           let currentValue = Self.attribute(kAXValueAttribute, of: element) as? String,
+           currentValue.isEmpty {
+            var writable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success,
+               writable.boolValue {
+                _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, originalValue as CFString)
+            }
+            return false
+        }
+        return true
+    }
+
+    /// Replaces the selection through the clipboard because native
+    /// AXSelectedText setters are unreliable across browsers and editors.
+    func pasteIfSafe(_ text: String) throws -> Bool {
+        guard stillMatches() else { return false }
+        try InputTarget.copy(text)
+        Thread.sleep(forTimeInterval: 0.05)
+        guard stillMatches(), let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+            return false
+        }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 
     private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
