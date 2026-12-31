@@ -105,6 +105,10 @@ private struct HistoryView: View {
                 }
                 Spacer()
                 if let copyMessage { Text(copyMessage).foregroundStyle(.secondary) }
+                Button(L10n.text("認識結果を訂正…", "Correct Transcription…")) {
+                    if let entry = selectedEntry { app.correctHistoryEntry(entry) }
+                }
+                .disabled(selectedEntry == nil)
                 Button(L10n.text("全文をコピー", "Copy Full Text"), action: copyTranscript)
                     .disabled(selectedEntry == nil)
             }

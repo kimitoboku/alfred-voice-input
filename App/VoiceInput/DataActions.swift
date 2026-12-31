@@ -375,6 +375,11 @@ extension VoiceApp {
         _ = scheduleUI { try await self.editCorrection(self.historyEntry(nil, store: store), store: store) }
     }
 
+    func correctHistoryEntry(_ entry: DictionaryStore.Session) {
+        guard let store else { return }
+        _ = scheduleUI { try await self.editCorrection(entry, store: store) }
+    }
+
     func undoLastCorrection() {
         if let store, let id = defaults.string(forKey: "lastCorrection").flatMap(Int64.init) {
             _ = scheduleUI { try await self.revert(id, store: store) }
